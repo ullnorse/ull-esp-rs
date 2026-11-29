@@ -71,6 +71,26 @@ fn now_ms() -> u32 {
     Instant::now().as_millis() as u32
 }
 
+/// The TIMG1 timer group, held by a board until the app starts the watchdog.
+pub struct Watchdog {
+    timg1: TIMG1<'static>,
+}
+
+impl Watchdog {
+    pub fn new(timg1: TIMG1<'static>) -> Self {
+        Self { timg1 }
+    }
+
+    /// Starts the watchdog task and the hardware watchdog; see [`start`].
+    pub fn start(
+        self,
+        spawner: Spawner,
+        pulses: &'static [&'static Pulse],
+    ) -> Result<(), EspError> {
+        start(spawner, self.timg1, pulses)
+    }
+}
+
 /// Starts the watchdog task and the hardware watchdog.
 pub fn start(
     spawner: Spawner,
