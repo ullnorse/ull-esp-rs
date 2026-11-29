@@ -9,7 +9,8 @@ members = [
     "examples/sht3x-ssd1306",
     "examples/blinky",
     "examples/http-ota",
-    "examples/pocket-hello"
+    "examples/pocket-hello",
+    "examples/max30101-raw"
 ]
 
 [workspace.package]
