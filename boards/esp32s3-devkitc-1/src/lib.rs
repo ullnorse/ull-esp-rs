@@ -44,76 +44,47 @@
 //! Checked on hardware: the I2C bus on GPIO8/9, the console on the bridge
 //! port. Not checked: the RGB LED GPIO of this clone.
 
+mod button;
 mod error;
 mod i2c;
+pub mod pins;
 
-use esp_hal::gpio::{AnyPin, Input, InputConfig, Pull};
 use esp_hal::peripherals as p;
+use ull_esp_platform::flash::Flash;
+use ull_esp_platform::watchdog::Watchdog;
 
+pub use button::BootButton;
 pub use error::BoardError;
-
-/// GPIO of the addressable RGB LED: 48 on the initial DevKitC-1 and (by
-/// default) on clones, 38 on v1.1 (user guide, "Hardware Revision Details").
-/// Needs a check on the actual board. Enable the `rgb-led-gpio38` feature to
-/// switch.
-#[cfg(not(feature = "rgb-led-gpio38"))]
-pub const RGB_LED_GPIO: u8 = 48;
-#[cfg(feature = "rgb-led-gpio38")]
-pub const RGB_LED_GPIO: u8 = 38;
-
-/// Resolves to the RGB LED pin of the selected board version.
-#[doc(hidden)]
-#[macro_export]
-#[cfg(not(feature = "rgb-led-gpio38"))]
-macro_rules! __rgb_led_pin {
-    ($peripherals:ident) => {
-        $crate::__degrade($peripherals.GPIO48)
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-#[cfg(feature = "rgb-led-gpio38")]
-macro_rules! __rgb_led_pin {
-    ($peripherals:ident) => {
-        $crate::__degrade($peripherals.GPIO38)
-    };
-}
-
-#[doc(hidden)]
-pub fn __degrade(pin: impl esp_hal::gpio::Pin + 'static) -> AnyPin<'static> {
-    pin.degrade()
-}
+pub use i2c::I2c0;
+pub use pins::RGB_LED_GPIO;
 
 /// The peripherals the DevKitC-1 mapping uses. Build it with [`take_board!`],
 /// which moves only these fields out of `esp_hal::peripherals::Peripherals`.
 pub struct BoardParts {
-    pub timg0: p::TIMG0<'static>,
-    pub cpu_int0: p::FROM_CPU_INTR0<'static>,
     pub timg1: p::TIMG1<'static>,
     pub flash: p::FLASH<'static>,
     pub i2c0: p::I2C0<'static>,
-    pub gpio0: p::GPIO0<'static>,
-    pub gpio8: p::GPIO8<'static>,
-    pub gpio9: p::GPIO9<'static>,
-    /// The RGB LED pin, [`RGB_LED_GPIO`].
-    pub rgb_led: AnyPin<'static>,
+    pub gpio0: pins::BootButtonPin,
+    pub gpio8: pins::I2c0SdaPin,
+    pub gpio9: pins::I2c0SclPin,
+    pub rgb_led: pins::RgbLedPin,
 }
 
 /// Moves the board's peripherals out of a `Peripherals` value and builds a
-/// [`Board`]. Every other field stays usable afterwards:
+/// [`Board`]. Every other field stays usable afterwards. The async runtime
+/// is not part of the board: start it yourself.
 ///
 /// ```ignore
 /// let peripherals = esp_hal::init(Board::default_config());
-/// let mut board = ull_esp_board_s3_devkitc::take_board!(peripherals);
+/// ull_esp_platform::runtime::init_default_heap();
+/// ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+/// let board = ull_esp_board_s3_devkitc::take_board!(peripherals);
 /// let int_pin = peripherals.GPIO4; // not mapped by the board, still yours
 /// ```
 #[macro_export]
 macro_rules! take_board {
     ($peripherals:ident) => {
         $crate::Board::from_parts($crate::BoardParts {
-            timg0: $peripherals.TIMG0,
-            cpu_int0: $peripherals.FROM_CPU_INTR0,
             timg1: $peripherals.TIMG1,
             flash: $peripherals.FLASH,
             i2c0: $peripherals.I2C0,
@@ -125,26 +96,36 @@ macro_rules! take_board {
     };
 }
 
+/// The board's resources. Each field is moved out at most once, so using a
+/// resource twice is a compile error:
+///
+/// ```ignore
+/// let board = Board::init();
+/// let i2c = board.i2c0.into_async()?;
+/// let button = board.boot_button;
+/// ```
 pub struct Board {
-    runtime: Option<(p::TIMG0<'static>, p::FROM_CPU_INTR0<'static>)>,
-    timg1: Option<p::TIMG1<'static>>,
-    flash: Option<p::FLASH<'static>>,
-    i2c0: Option<i2c::I2c0Parts>,
-    boot_button: Option<p::GPIO0<'static>>,
-    rgb_led: Option<AnyPin<'static>>,
+    /// TIMG1, for the task and hardware watchdog.
+    pub watchdog: Watchdog,
+    pub flash: Flash,
+    /// I2C0 on GPIO8 (SDA) and GPIO9 (SCL).
+    pub i2c0: I2c0,
+    /// The BOOT button on GPIO0, set up as an input.
+    pub boot_button: BootButton,
+    /// The addressable RGB LED data pin, [`RGB_LED_GPIO`]. Drive it with the
+    /// RMT peripheral; it is a WS2812-type data line, not a plain LED.
+    pub rgb_led: pins::RgbLedPin,
 }
 
 impl Board {
     /// Initializes esp-hal at max clock, sets up a 64 KiB heap and starts
     /// the async runtime. Keeps only the board's peripherals; use
-    /// [`take_board!`] and [`Board::from_parts`] when the app needs others,
-    /// then start the runtime with [`Board::start_runtime`].
+    /// [`take_board!`] when the app needs others.
     pub fn init() -> Self {
         let peripherals = esp_hal::init(Self::default_config());
         ull_esp_platform::runtime::init_default_heap();
-        let mut board = take_board!(peripherals);
-        let _ = board.start_runtime();
-        board
+        ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+        take_board!(peripherals)
     }
 
     pub fn default_config() -> esp_hal::Config {
@@ -153,64 +134,11 @@ impl Board {
 
     pub fn from_parts(parts: BoardParts) -> Self {
         Self {
-            runtime: Some((parts.timg0, parts.cpu_int0)),
-            timg1: Some(parts.timg1),
-            flash: Some(parts.flash),
-            i2c0: Some(i2c::I2c0Parts {
-                controller: parts.i2c0,
-                scl: parts.gpio9,
-                sda: parts.gpio8,
-            }),
-            boot_button: Some(parts.gpio0),
-            rgb_led: Some(parts.rgb_led),
+            watchdog: Watchdog::new(parts.timg1),
+            flash: Flash::new(parts.flash),
+            i2c0: I2c0::new(parts.i2c0, parts.gpio9, parts.gpio8),
+            boot_button: BootButton::new(parts.gpio0),
+            rgb_led: parts.rgb_led,
         }
-    }
-
-    pub fn start_runtime(&mut self) -> Result<(), BoardError> {
-        let (timg0, cpu_int0) = self
-            .runtime
-            .take()
-            .ok_or(BoardError::AlreadyTaken("runtime"))?;
-        ull_esp_platform::runtime::start(timg0, cpu_int0);
-        Ok(())
-    }
-
-    /// Starts the watchdog on TIMG1: reboots when one of `pulses` is late,
-    /// and the hardware watchdog resets the chip when tasks stop running.
-    /// See `ull_esp_platform::watchdog`.
-    pub fn start_watchdog(
-        &mut self,
-        spawner: embassy_executor::Spawner,
-        pulses: &'static [&'static ull_esp_platform::watchdog::Pulse],
-    ) -> Result<(), BoardError> {
-        let timg1 = self.timg1.take().ok_or(BoardError::AlreadyTaken("timg1"))?;
-        ull_esp_platform::watchdog::start(spawner, timg1, pulses)?;
-        Ok(())
-    }
-
-    pub fn take_flash_storage(
-        &mut self,
-    ) -> Result<ull_esp_platform::flash::FlashStorageDevice, BoardError> {
-        let flash = self.flash.take().ok_or(BoardError::AlreadyTaken("flash"))?;
-        Ok(ull_esp_platform::flash::init_flash_storage(flash))
-    }
-
-    /// The BOOT button on GPIO0: low while pressed. It has an on-board
-    /// pull-up; the internal one is enabled as well. Holding it during reset
-    /// enters the ROM download mode, so only read it after boot.
-    pub fn take_boot_button(&mut self) -> Result<Input<'static>, BoardError> {
-        let pin = self
-            .boot_button
-            .take()
-            .ok_or(BoardError::AlreadyTaken("boot_button"))?;
-        Ok(Input::new(pin, InputConfig::default().with_pull(Pull::Up)))
-    }
-
-    /// The pin of the addressable RGB LED ([`RGB_LED_GPIO`]). It is a WS2812-
-    /// type data line, not a plain LED: drive it with the RMT peripheral.
-    pub fn take_rgb_led_pin(&mut self) -> Result<AnyPin<'static>, BoardError> {
-        self.rgb_led
-            .take()
-            .ok_or(BoardError::AlreadyTaken("rgb_led"))
     }
 }

@@ -58,8 +58,8 @@ impl From<ull_max30101::Error<esp_hal::i2c::master::Error>> for AppError {
 pub async fn run(_spawner: embassy_executor::Spawner) -> Result<(), AppError> {
     let peripherals = esp_hal::init(Board::default_config());
     ull_esp_platform::runtime::init_default_heap();
-    let mut board = ull_esp_board_s3_devkitc::take_board!(peripherals);
-    board.start_runtime()?;
+    ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+    let board = ull_esp_board_s3_devkitc::take_board!(peripherals);
 
     // Wiring for this setup, not a board feature: Heart rate 4 click INT to
     // GPIO4, open-drain active low. Enable the internal pull-up in case the
@@ -69,7 +69,7 @@ pub async fn run(_spawner: embassy_executor::Spawner) -> Result<(), AppError> {
         InputConfig::default().with_pull(Pull::Up),
     );
 
-    let mut sensor: Sensor = Max30101::new(board.take_i2c0()?);
+    let mut sensor: Sensor = Max30101::new(board.i2c0.into_async()?);
     let mut delay = Delay;
 
     // Reset, then check PART_ID (0x15).

@@ -3,54 +3,63 @@ use esp_hal::{
     i2c::master::{Config, I2c},
     time::Rate,
 };
+use ull_esp_platform::i2c::{SharedI2cBus, SharedI2cResources};
 
-use crate::{Board, BoardError};
+use crate::BoardError;
+use crate::pins::{I2c0SclPin, I2c0SdaPin};
 
-static SHARED_I2C0_RESOURCES: ull_esp_platform::i2c::SharedI2cResources =
-    ull_esp_platform::i2c::SharedI2cResources::new();
+static SHARED_I2C0_RESOURCES: SharedI2cResources = SharedI2cResources::new();
 
-pub(crate) struct I2c0Parts {
-    pub(crate) controller: esp_hal::peripherals::I2C0<'static>,
-    pub(crate) scl: esp_hal::peripherals::GPIO9<'static>,
-    pub(crate) sda: esp_hal::peripherals::GPIO8<'static>,
+/// I2C0 and its pins, not yet configured.
+pub struct I2c0 {
+    controller: esp_hal::peripherals::I2C0<'static>,
+    scl: I2c0SclPin,
+    sda: I2c0SdaPin,
 }
 
-impl Board {
-    /// The default I2C0 config: 400 kHz fast mode. The DevKitC-1 has no I2C
-    /// pull-ups on GPIO8/9, so this relies on the pull-ups of the module on
-    /// the bus. Use `take_i2c0_with_config` for 100 kHz parts or long wires.
-    pub fn i2c0_default_config() -> Config {
+impl I2c0 {
+    pub(crate) fn new(
+        controller: esp_hal::peripherals::I2C0<'static>,
+        scl: I2c0SclPin,
+        sda: I2c0SdaPin,
+    ) -> Self {
+        Self {
+            controller,
+            scl,
+            sda,
+        }
+    }
+
+    /// 400 kHz fast mode. The DevKitC-1 has no I2C pull-ups on GPIO8/9, so
+    /// this relies on the pull-ups of the module on the bus. Use
+    /// [`I2c0::into_async_with_config`] for 100 kHz parts or long wires.
+    pub fn default_config() -> Config {
         Config::default().with_frequency(Rate::from_khz(400))
     }
 
-    pub fn take_i2c0(&mut self) -> Result<I2c<'static, Async>, BoardError> {
-        self.take_i2c0_with_config(Self::i2c0_default_config())
+    pub fn into_async(self) -> Result<I2c<'static, Async>, BoardError> {
+        self.into_async_with_config(Self::default_config())
     }
 
-    pub fn take_i2c0_with_config(
-        &mut self,
-        config: Config,
-    ) -> Result<I2c<'static, Async>, BoardError> {
-        let parts = self.i2c0.take().ok_or(BoardError::AlreadyTaken("i2c0"))?;
+    pub fn into_async_with_config(self, config: Config) -> Result<I2c<'static, Async>, BoardError> {
         Ok(ull_esp_platform::i2c::init_i2c_with_config(
-            parts.controller,
-            parts.scl,
-            parts.sda,
+            self.controller,
+            self.scl,
+            self.sda,
             config,
         )?)
     }
 
-    pub fn take_i2c0_shared(
-        &mut self,
-    ) -> Result<&'static ull_esp_platform::i2c::SharedI2cBus, BoardError> {
-        self.take_i2c0_shared_with_config(Self::i2c0_default_config())
+    /// The bus behind a mutex, for one driver per task.
+    pub fn into_shared(self) -> Result<&'static SharedI2cBus, BoardError> {
+        self.into_shared_with_config(Self::default_config())
     }
 
-    pub fn take_i2c0_shared_with_config(
-        &mut self,
+    pub fn into_shared_with_config(
+        self,
         config: Config,
-    ) -> Result<&'static ull_esp_platform::i2c::SharedI2cBus, BoardError> {
-        let i2c = self.take_i2c0_with_config(config)?;
+    ) -> Result<&'static SharedI2cBus, BoardError> {
+        let i2c = self.into_async_with_config(config)?;
         Ok(SHARED_I2C0_RESOURCES.init(i2c))
     }
 }
