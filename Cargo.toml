@@ -10,7 +10,8 @@ members = [
     "examples/blinky",
     "examples/http-ota",
     "examples/pocket-hello",
-    "examples/max30101-raw"
+    "examples/max30101-raw",
+    "examples/oled-demo"
 ]
 
 [workspace.package]
