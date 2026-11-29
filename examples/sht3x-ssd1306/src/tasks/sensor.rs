@@ -12,17 +12,17 @@ pub async fn sensor_task(
     let mut delay = Delay;
     let mut sensor = Sht3x::with_address(i2c, Address::DEFAULT);
 
-    if let Err(err) = sensor.soft_reset_async(&mut delay).await {
+    if let Err(err) = sensor.soft_reset(&mut delay).await {
         log::warn!("soft reset failed: {err}");
     }
 
-    if let Err(err) = sensor.clear_status_and_wait_async(&mut delay).await {
+    if let Err(err) = sensor.clear_status_and_wait(&mut delay).await {
         log::warn!("clear status failed: {err}");
     }
 
     loop {
         match sensor
-            .measure_raw_async(&mut delay, Repeatability::High)
+            .measure_raw(&mut delay, Repeatability::High)
             .await
         {
             Ok(raw) => {

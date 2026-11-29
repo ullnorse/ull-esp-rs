@@ -73,10 +73,10 @@ pub async fn run(_spawner: embassy_executor::Spawner) -> Result<(), AppError> {
     let mut delay = Delay;
 
     // Reset, then check PART_ID (0x15).
-    sensor.init_async(&mut delay).await?;
+    sensor.init(&mut delay).await?;
 
     sensor
-        .configure_async(&Config {
+        .configure(&Config {
             mode: Mode::Spo2,
             spo2: Spo2Config {
                 adc_range: AdcRange::Na4096,
@@ -96,14 +96,14 @@ pub async fn run(_spawner: embassy_executor::Spawner) -> Result<(), AppError> {
         })
         .await?;
     sensor
-        .set_interrupt_enable_async(InterruptEnable {
+        .set_interrupt_enable(InterruptEnable {
             a_full: true,
             ..InterruptEnable::default()
         })
         .await?;
     // Temperature after configure: the conversion needs the sensor running,
     // not the post-reset MODE 000.
-    let temperature = sensor.read_die_temperature_async(&mut delay).await?;
+    let temperature = sensor.read_die_temperature(&mut delay).await?;
     println!("# die_temp_c {:.4}", temperature.celsius());
     let start_ms = Instant::now().as_millis();
     println!("# spo2 100 sps, 18 bit, averaging 4, 25 samples/s");
@@ -122,9 +122,9 @@ pub async fn run(_spawner: embassy_executor::Spawner) -> Result<(), AppError> {
             println!("# no INT in {INT_TIMEOUT_MS} ms, reading anyway");
         }
         // Status first: reading it clears the flags and releases INT.
-        sensor.interrupt_status_async().await?;
+        sensor.interrupt_status().await?;
         loop {
-            let read = sensor.read_fifo_async(&mut buffer).await?;
+            let read = sensor.read_fifo(&mut buffer).await?;
             if read.lost > 0 {
                 println!("# lost {}", read.lost);
                 index += u64::from(read.lost);

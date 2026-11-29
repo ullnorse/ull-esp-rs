@@ -24,7 +24,7 @@ pub async fn display_task(
 
     loop {
         loop {
-            match display.init_async().await {
+            match display.init().await {
                 Ok(()) => break,
                 Err(err) => {
                     log::warn!("display init failed: {err}");
@@ -35,7 +35,7 @@ pub async fn display_task(
 
         display.clear();
         let _ = Text::new("Waiting for sensor...", Point::new(0, 16), style).draw(&mut display);
-        if let Err(err) = display.flush_async().await {
+        if let Err(err) = display.flush().await {
             log::warn!("initial display flush failed: {err}");
             Timer::after(Duration::from_secs(1)).await;
             continue;
@@ -79,7 +79,7 @@ pub async fn display_task(
             let _ = Text::new(line1.as_str(), Point::new(0, 30), style).draw(&mut display);
             let _ = Text::new(line2.as_str(), Point::new(0, 46), style).draw(&mut display);
 
-            if let Err(err) = display.flush_async().await {
+            if let Err(err) = display.flush().await {
                 log::warn!("display flush failed: {err}; reinitializing");
                 Timer::after(Duration::from_secs(1)).await;
                 break;
