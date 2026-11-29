@@ -23,7 +23,7 @@ the interrupt status and drains the FIFO.
 | GND | GND |
 
 GPIO8/9 are the board crate's default I2C0 pins, run at 400 kHz. GPIO4 is
-wiring for this example only. Avoid GPIO35-37 (octal PSRAM on N16R8) and
+wiring for this example only. Avoid GPIO35-37 (octal PSRAM on R8 modules) and
 GPIO26-32 (flash/PSRAM); see the board crate docs.
 
 Click jumpers:
@@ -82,4 +82,7 @@ drops the ROM and bootloader text printed before the program starts. Lines
 starting with `#` are comments; skip them when loading the CSV
 (`pandas.read_csv("capture.csv", comment="#")`).
 
-Not run on hardware yet: the board has not been connected.
+Run on hardware (2026-11-29, ESP32-S3 clone + Heart rate 4 click): part ID,
+configuration read-back, INT on GPIO4, 25 samples/s with no loss and die
+temperature all check out. Readings stay near zero until the click's 5V pin
+is powered (VCC LED jumper on 5V).

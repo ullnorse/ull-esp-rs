@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ESP32-S3-DevKitC-1 (N16R8 clone) board mapping and helpers for ull-esp-rs"
+description = "ESP32-S3-DevKitC-1 clone board mapping and helpers for ull-esp-rs"
 categories = ["embedded", "hardware-support", "no-std"]
 keywords = ["esp32s3", "board", "devkit", "embedded"]
 

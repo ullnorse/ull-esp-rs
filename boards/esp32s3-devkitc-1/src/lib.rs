@@ -1,7 +1,9 @@
 #![no_std]
-//! Board support for a generic ESP32-S3-DevKitC-1 clone (module most likely
-//! ESP32-S3-N16R8: 16 MB flash, 8 MB octal PSRAM; check the marking on the
-//! module shield, an N8 or N16 without R8 frees GPIO35-37).
+//! Board support for a generic ESP32-S3-DevKitC-1 clone. The unit on hand
+//! (checked with `espflash board-info`, 2026-11-29) is chip revision v0.2
+//! with 8 MB flash, eFuse features "WiFi, BLE, Embedded Flash", and no PSRAM
+//! reported. Other clones ship N16R8 modules (16 MB flash, 8 MB octal PSRAM);
+//! the pin advice below stays conservative so it holds for both.
 //!
 //! Sources: Espressif ESP32-S3-DevKitC-1 user guide (v1.1 and v1.0 pages,
 //! docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/)
@@ -18,7 +20,7 @@
 //!
 //! Pins to avoid in defaults (datasheet 2.3 and user guide note):
 //!
-//! - GPIO35, 36, 37: used by the octal PSRAM of N16R8 modules; the user guide
+//! - GPIO35, 36, 37: used by the octal PSRAM of R8 modules; the user guide
 //!   says they are not available for external use. GPIO33 and 34 belong to the
 //!   same 8-line SPI interface (datasheet 3.1, priority 3 pins), so do not use
 //!   them either on an R8 module.
@@ -39,8 +41,8 @@
 //! PSRAM is not set up here (needs esp-hal's `psram` feature and an
 //! allocator region; not needed yet).
 //!
-//! Not checked on hardware: the RGB LED GPIO of this particular clone, and
-//! the module variant.
+//! Checked on hardware: the I2C bus on GPIO8/9, the console on the bridge
+//! port. Not checked: the RGB LED GPIO of this clone.
 
 mod error;
 mod i2c;
