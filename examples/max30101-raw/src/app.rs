@@ -74,8 +74,6 @@ pub async fn run(_spawner: embassy_executor::Spawner) -> Result<(), AppError> {
 
     // Reset, then check PART_ID (0x15).
     sensor.init_async(&mut delay).await?;
-    let temperature = sensor.read_die_temperature_async(&mut delay).await?;
-    println!("# die_temp_c {:.4}", temperature.celsius());
 
     sensor
         .configure_async(&Config {
@@ -103,6 +101,10 @@ pub async fn run(_spawner: embassy_executor::Spawner) -> Result<(), AppError> {
             ..InterruptEnable::default()
         })
         .await?;
+    // Temperature after configure: the conversion needs the sensor running,
+    // not the post-reset MODE 000.
+    let temperature = sensor.read_die_temperature_async(&mut delay).await?;
+    println!("# die_temp_c {:.4}", temperature.celsius());
     let start_ms = Instant::now().as_millis();
     println!("# spo2 100 sps, 18 bit, averaging 4, 25 samples/s");
     println!("t_ms,red,ir");
