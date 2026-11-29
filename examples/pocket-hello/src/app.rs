@@ -7,11 +7,10 @@ use embassy_time::{Duration, Ticker};
 use ull_esp_board_pocket::{Board, BoardError};
 
 pub async fn run(_spawner: Spawner) -> Result<(), BoardError> {
-    let mut board = Board::init();
-    let buttons = board.take_buttons()?;
-    let wake = board.take_wake_inputs()?;
-    let mut led = board.take_user_led()?;
-    let _charger = board.take_charger()?; // charging on
+    let board = Board::init(); // charging on
+    let buttons = board.buttons;
+    let wake = board.wake_inputs;
+    let mut led = board.user_led;
 
     let mut ticker = Ticker::every(Duration::from_millis(50));
     let mut tick = 0u32;

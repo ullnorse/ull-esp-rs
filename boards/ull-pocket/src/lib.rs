@@ -36,51 +36,51 @@
 mod error;
 mod i2c;
 mod io;
-mod pins;
+pub mod pins;
 
 use esp_hal::peripherals as p;
+use ull_esp_platform::flash::Flash;
+use ull_esp_platform::watchdog::Watchdog;
 
 pub use error::BoardError;
-pub use io::{Buttons, Charger, Epd, UserLed, WakeInputs};
+pub use i2c::I2c0;
+pub use io::{Buttons, Charger, Epd, EpdParts, UserLed, WakeInputs};
 
 /// The peripherals the ull-pocket mapping uses. Build it with [`take_board!`],
 /// which moves only these fields out of `esp_hal::peripherals::Peripherals`.
 pub struct BoardParts {
-    pub timg0: p::TIMG0<'static>,
-    pub cpu_int0: p::FROM_CPU_INTR0<'static>,
     pub timg1: p::TIMG1<'static>,
     pub flash: p::FLASH<'static>,
     pub wifi: p::WIFI<'static>,
     pub i2c0: p::I2C0<'static>,
     pub spi2: p::SPI2<'static>,
-    pub gpio0: p::GPIO0<'static>,
-    pub gpio1: p::GPIO1<'static>,
-    pub gpio2: p::GPIO2<'static>,
-    pub gpio3: p::GPIO3<'static>,
-    pub gpio4: p::GPIO4<'static>,
-    pub gpio5: p::GPIO5<'static>,
-    pub gpio6: p::GPIO6<'static>,
-    pub gpio7: p::GPIO7<'static>,
-    pub gpio8: p::GPIO8<'static>,
-    pub gpio9: p::GPIO9<'static>,
-    pub gpio14: p::GPIO14<'static>,
-    pub gpio15: p::GPIO15<'static>,
-    pub gpio18: p::GPIO18<'static>,
-    pub gpio19: p::GPIO19<'static>,
-    pub gpio20: p::GPIO20<'static>,
-    pub gpio21: p::GPIO21<'static>,
-    pub gpio22: p::GPIO22<'static>,
-    pub gpio23: p::GPIO23<'static>,
+    pub gpio0: pins::BatAlertPin,
+    pub gpio1: pins::UsbPgoodPin,
+    pub gpio2: pins::BtnUpPin,
+    pub gpio3: pins::AccInt1Pin,
+    pub gpio4: pins::BaroIntPin,
+    pub gpio5: pins::BtnOkPin,
+    pub gpio6: pins::I2c0SdaPin,
+    pub gpio7: pins::I2c0SclPin,
+    pub gpio8: pins::LedRedPin,
+    pub gpio9: pins::BtnDnPin,
+    pub gpio14: pins::LedBluePin,
+    pub gpio15: pins::ChgDisPin,
+    pub gpio18: pins::EpdBusyPin,
+    pub gpio19: pins::EpdRstPin,
+    pub gpio20: pins::EpdDcPin,
+    pub gpio21: pins::EpdCsPin,
+    pub gpio22: pins::EpdSckPin,
+    pub gpio23: pins::EpdMosiPin,
 }
 
 /// Moves the board's peripherals out of a `Peripherals` value and builds a
-/// [`Board`]. Every other field stays usable afterwards.
+/// [`Board`]. Every other field stays usable afterwards. The async runtime
+/// is not part of the board: start it yourself (see [`Board::init`]).
 #[macro_export]
 macro_rules! take_board {
     ($peripherals:ident) => {
         $crate::Board::from_parts($crate::BoardParts {
-            timg0: $peripherals.TIMG0,
-            cpu_int0: $peripherals.FROM_CPU_INTR0,
             timg1: $peripherals.TIMG1,
             flash: $peripherals.FLASH,
             wifi: $peripherals.WIFI,
@@ -108,93 +108,61 @@ macro_rules! take_board {
     };
 }
 
+/// The board's resources. Each field is moved out at most once, so using a
+/// resource twice is a compile error. The LED, charger and input lines are
+/// set up when the board is built, so they are in a known state from boot.
 pub struct Board {
-    runtime: Option<(p::TIMG0<'static>, p::FROM_CPU_INTR0<'static>)>,
-    timg1: Option<p::TIMG1<'static>>,
-    flash: Option<p::FLASH<'static>>,
-    wifi: Option<p::WIFI<'static>>,
-    i2c0: Option<i2c::I2c0Parts>,
-    pins: pins::BoardPins,
+    /// TIMG1, for the task and hardware watchdog.
+    pub watchdog: Watchdog,
+    pub flash: Flash,
+    /// The Wi-Fi peripheral, for `ull_esp_platform::wifi::start_station`.
+    /// Check the battery first: no Wi-Fi below about 3.55 V.
+    pub wifi: p::WIFI<'static>,
+    /// The sensor bus on IO6 (SDA) and IO7 (SCL), 100 kHz.
+    pub i2c0: I2c0,
+    pub buttons: Buttons,
+    /// Off.
+    pub user_led: UserLed,
+    /// Charging on.
+    pub charger: Charger,
+    pub wake_inputs: WakeInputs,
+    pub epd: EpdParts,
 }
 
 impl Board {
     /// Initializes esp-hal at max clock, sets up a 64 KiB heap and starts
     /// the async runtime. Keeps only the board's peripherals; use
-    /// [`take_board!`] and [`Board::from_parts`] when the app needs others,
-    /// then start the runtime with [`Board::start_runtime`].
+    /// [`take_board!`] when the app needs others.
     pub fn init() -> Self {
-        let peripherals = esp_hal::init(ull_esp_platform::runtime::max_clock_config());
+        let peripherals = esp_hal::init(Self::default_config());
         ull_esp_platform::runtime::init_default_heap();
-        let mut board = take_board!(peripherals);
-        let _ = board.start_runtime();
-        board
+        ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+        take_board!(peripherals)
+    }
+
+    pub fn default_config() -> esp_hal::Config {
+        ull_esp_platform::runtime::max_clock_config()
     }
 
     pub fn from_parts(parts: BoardParts) -> Self {
         Self {
-            runtime: Some((parts.timg0, parts.cpu_int0)),
-            timg1: Some(parts.timg1),
-            flash: Some(parts.flash),
-            wifi: Some(parts.wifi),
-            i2c0: Some(i2c::I2c0Parts {
-                controller: parts.i2c0,
-                sda: parts.gpio6,
-                scl: parts.gpio7,
-            }),
-            pins: pins::BoardPins {
-                bat_alert: Some(parts.gpio0),
-                usb_pgood: Some(parts.gpio1),
-                btn_up: Some(parts.gpio2),
-                acc_int1: Some(parts.gpio3),
-                baro_int: Some(parts.gpio4),
-                btn_ok: Some(parts.gpio5),
-                led_red: Some(parts.gpio8),
-                btn_dn: Some(parts.gpio9),
-                led_blue: Some(parts.gpio14),
-                chg_dis: Some(parts.gpio15),
-                epd: Some(pins::EpdPins {
-                    spi: parts.spi2,
-                    busy: parts.gpio18,
-                    rst: parts.gpio19,
-                    dc: parts.gpio20,
-                    cs: parts.gpio21,
-                    sck: parts.gpio22,
-                    mosi: parts.gpio23,
-                }),
+            watchdog: Watchdog::new(parts.timg1),
+            flash: Flash::new(parts.flash),
+            wifi: parts.wifi,
+            i2c0: I2c0::new(parts.i2c0, parts.gpio7, parts.gpio6),
+            buttons: Buttons::new(parts.gpio2, parts.gpio5, parts.gpio9),
+            user_led: UserLed::new(parts.gpio8, parts.gpio14),
+            charger: Charger::new(parts.gpio15),
+            wake_inputs: WakeInputs::new(parts.gpio0, parts.gpio1, parts.gpio3, parts.gpio4),
+            epd: EpdParts {
+                spi: parts.spi2,
+                busy: parts.gpio18,
+                rst: parts.gpio19,
+                dc: parts.gpio20,
+                cs: parts.gpio21,
+                sck: parts.gpio22,
+                mosi: parts.gpio23,
             },
         }
-    }
-
-    pub fn start_runtime(&mut self) -> Result<(), BoardError> {
-        let (timg0, int0) = self
-            .runtime
-            .take()
-            .ok_or(BoardError::AlreadyTaken("runtime"))?;
-        ull_esp_platform::runtime::start(timg0, int0);
-        Ok(())
-    }
-
-    /// Starts the watchdog on TIMG1; see `ull_esp_platform::watchdog`.
-    pub fn start_watchdog(
-        &mut self,
-        spawner: embassy_executor::Spawner,
-        pulses: &'static [&'static ull_esp_platform::watchdog::Pulse],
-    ) -> Result<(), BoardError> {
-        let timg1 = self.timg1.take().ok_or(BoardError::AlreadyTaken("timg1"))?;
-        ull_esp_platform::watchdog::start(spawner, timg1, pulses)?;
-        Ok(())
-    }
-
-    pub fn take_flash_storage(
-        &mut self,
-    ) -> Result<ull_esp_platform::flash::FlashStorageDevice, BoardError> {
-        let flash = self.flash.take().ok_or(BoardError::AlreadyTaken("flash"))?;
-        Ok(ull_esp_platform::flash::init_flash_storage(flash))
-    }
-
-    /// The Wi-Fi peripheral, for `ull_esp_platform::wifi::start_station`.
-    /// Check the battery first: no Wi-Fi below about 3.55 V.
-    pub fn take_wifi(&mut self) -> Result<p::WIFI<'static>, BoardError> {
-        self.wifi.take().ok_or(BoardError::AlreadyTaken("wifi"))
     }
 }

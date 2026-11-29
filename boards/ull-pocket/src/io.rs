@@ -4,7 +4,8 @@ use esp_hal::spi::Mode;
 use esp_hal::spi::master::{Config, Spi};
 use esp_hal::time::Rate;
 
-use super::{Board, BoardError};
+use crate::BoardError;
+use crate::pins::*;
 
 /// Inputs need no internal pull: every line has a pull-up on the board
 /// (buttons R14/R29/R24, BARO_INT R35) or a push-pull driver.
@@ -85,85 +86,81 @@ pub struct Epd {
     pub busy: Input<'static>,
 }
 
-impl Board {
-    pub fn take_buttons(&mut self) -> Result<Buttons, BoardError> {
-        let pins = &mut self.pins;
-        let (Some(up), Some(ok), Some(dn)) =
-            (pins.btn_up.take(), pins.btn_ok.take(), pins.btn_dn.take())
-        else {
-            return Err(BoardError::AlreadyTaken("buttons"));
-        };
-        Ok(Buttons {
+impl Buttons {
+    pub(crate) fn new(up: BtnUpPin, ok: BtnOkPin, dn: BtnDnPin) -> Self {
+        Self {
             up: input(up),
             ok: input(ok),
             dn: input(dn),
-        })
+        }
     }
+}
 
-    /// The user LED, off.
-    pub fn take_user_led(&mut self) -> Result<UserLed, BoardError> {
-        let (Some(red), Some(blue)) = (self.pins.led_red.take(), self.pins.led_blue.take()) else {
-            return Err(BoardError::AlreadyTaken("user led"));
-        };
-        Ok(UserLed {
+impl UserLed {
+    /// Starts off.
+    pub(crate) fn new(red: LedRedPin, blue: LedBluePin) -> Self {
+        Self {
             red: Output::new(red, Level::High, OutputConfig::default()),
             blue: Output::new(blue, Level::High, OutputConfig::default()),
-        })
+        }
     }
+}
 
-    /// The charger control, charging on.
-    pub fn take_charger(&mut self) -> Result<Charger, BoardError> {
-        let pin = self
-            .pins
-            .chg_dis
-            .take()
-            .ok_or(BoardError::AlreadyTaken("charger"))?;
-        Ok(Charger {
-            chg_dis: Output::new(pin, Level::Low, OutputConfig::default()),
-        })
+impl Charger {
+    /// Starts with charging on.
+    pub(crate) fn new(chg_dis: ChgDisPin) -> Self {
+        Self {
+            chg_dis: Output::new(chg_dis, Level::Low, OutputConfig::default()),
+        }
     }
+}
 
-    pub fn take_wake_inputs(&mut self) -> Result<WakeInputs, BoardError> {
-        let pins = &mut self.pins;
-        let (Some(bat), Some(usb), Some(acc), Some(baro)) = (
-            pins.bat_alert.take(),
-            pins.usb_pgood.take(),
-            pins.acc_int1.take(),
-            pins.baro_int.take(),
-        ) else {
-            return Err(BoardError::AlreadyTaken("wake inputs"));
-        };
-        Ok(WakeInputs {
-            battery_alert: input(bat),
-            usb_power: input(usb),
-            accel_int1: input(acc),
-            baro_int: input(baro),
-        })
+impl WakeInputs {
+    pub(crate) fn new(
+        battery_alert: BatAlertPin,
+        usb_power: UsbPgoodPin,
+        accel_int1: AccInt1Pin,
+        baro_int: BaroIntPin,
+    ) -> Self {
+        Self {
+            battery_alert: input(battery_alert),
+            usb_power: input(usb_power),
+            accel_int1: input(accel_int1),
+            baro_int: input(baro_int),
+        }
     }
+}
 
+/// The e-paper panel's SPI controller and pins, not yet configured.
+pub struct EpdParts {
+    pub(crate) spi: esp_hal::peripherals::SPI2<'static>,
+    pub(crate) busy: EpdBusyPin,
+    pub(crate) rst: EpdRstPin,
+    pub(crate) dc: EpdDcPin,
+    pub(crate) cs: EpdCsPin,
+    pub(crate) sck: EpdSckPin,
+    pub(crate) mosi: EpdMosiPin,
+}
+
+impl EpdParts {
     /// The e-paper bus: SPI mode 0, data sampled on the rising edge
     /// (GDEY0154D67 datasheet 7-3-1-2, p.22-23). The panel datasheet gives
     /// no clock limit, so this runs at a conservative 4 MHz: a full 200x200
     /// frame (5000 bytes) takes about 10 ms, nothing next to a refresh.
-    pub fn take_epd(&mut self) -> Result<Epd, BoardError> {
-        let pins = self
-            .pins
-            .epd
-            .take()
-            .ok_or(BoardError::AlreadyTaken("epd"))?;
+    pub fn into_async(self) -> Result<Epd, BoardError> {
         let config = Config::default()
             .with_frequency(Rate::from_mhz(4))
             .with_mode(Mode::_0);
-        let spi = Spi::new(pins.spi, config)?
-            .with_sck(pins.sck)
-            .with_mosi(pins.mosi)
+        let spi = Spi::new(self.spi, config)?
+            .with_sck(self.sck)
+            .with_mosi(self.mosi)
             .into_async();
         Ok(Epd {
             spi,
-            cs: Output::new(pins.cs, Level::High, OutputConfig::default()),
-            dc: Output::new(pins.dc, Level::High, OutputConfig::default()),
-            rst: Output::new(pins.rst, Level::High, OutputConfig::default()),
-            busy: input(pins.busy),
+            cs: Output::new(self.cs, Level::High, OutputConfig::default()),
+            dc: Output::new(self.dc, Level::High, OutputConfig::default()),
+            rst: Output::new(self.rst, Level::High, OutputConfig::default()),
+            busy: input(self.busy),
         })
     }
 }
