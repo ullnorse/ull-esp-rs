@@ -70,34 +70,46 @@ The OTA bootloader in `examples/ota-layout` is built for the ESP32 only.
 The intended shape is explicit parts over framework-style wrappers:
 
 - `ull-esp-platform` owns generic ESP bring-up under module-qualified APIs like `runtime`, `wifi`, `flash`, `ota`, `i2c`, `spi`, `uart`, `config`, and `error`.
-- `ull-esp-board-devkit-v1` owns DevKit V1 pin mapping and board-specific convenience composition on top of `ull-esp-platform`.
+- Each board crate owns its pin map and board-specific convenience composition on top of `ull-esp-platform`.
 
-Typical app code can stay on the board convenience path. `Board::init()` keeps
-only the peripherals the board maps; use `take_board!` when the app needs others:
+All board crates have the same shape:
+
+- `Board` has one public field per board resource (`watchdog`, `flash`,
+  `wifi`, `i2c0`, `boot_button`, LEDs, ...). Using a field moves it, so taking
+  a resource twice is a compile error, not a runtime check.
+- Buses are held unconfigured and turned into HAL drivers by the app:
+  `into_async()`, `into_async_with_config(config)`, `into_shared()`.
+- Board-owned devices (LEDs, buttons, charger) are set up when the board is
+  built, so they are in a known state from boot.
+- `pins.rs` names every mapped pin as a type alias.
+- The async runtime belongs to the platform, not the board.
+
+`Board::init()` keeps only the peripherals the board maps and starts the
+runtime; use `take_board!` when the app needs others:
 
 ```rust
 let peripherals = esp_hal::init(Board::default_config());
-let mut board = ull_esp_board_devkit_v1::take_board!(peripherals);
-let adc = peripherals.ADC1; // not mapped by the board, still usable
 ull_esp_platform::runtime::init_default_heap();
-board.start_runtime()?; // `Board::init()` does both itself
+ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+let board = ull_esp_board_devkit_v1::take_board!(peripherals); // `Board::init()` does all of this
+let adc = peripherals.ADC1; // not mapped by the board, still usable
 
-let i2c_bus = board.take_i2c0_shared()?;
-let spi = board.take_spi2()?;
-let spi_cs = board.take_spi2_cs()?;
-let uart = board.take_uart2()?;
+let i2c_bus = board.i2c0.into_shared()?;
+let spi = board.spi2.into_async()?;
+let spi_cs = board.spi2_cs.into_output();
+let uart = board.uart2.into_async()?;
 
 let wifi_config = ull_esp_platform::config::WifiConfig::new("ssid", "password");
-let wifi = board.take_wifi_station(spawner, &wifi_config)?;
+let wifi = board.wifi.into_station(spawner, &wifi_config)?;
 ```
 
-Board defaults: I2C0 runs at 400 kHz (`take_i2c0_with_config` for 100 kHz parts),
-and `take_wifi_station` reserves 3 sockets (`take_wifi_station_with` takes your
-own `WifiStackResources<N>`).
+Board defaults: I2C0 runs at 400 kHz (`into_async_with_config` for 100 kHz
+parts; ull-pocket always runs 100 kHz), and `into_station` reserves 3 sockets
+(`into_station_with` takes your own `WifiStackResources<N>`).
 
 Crash recovery: linking `ull-esp-platform` installs a panic handler that logs,
 keeps the panic message in RTC memory and resets the device.
-`board.start_watchdog(spawner, &PULSES)` reboots when a watched task stops
+`board.watchdog.start(spawner, &PULSES)` reboots when a watched task stops
 reporting progress, and the hardware watchdog resets the chip when no task runs.
 `ull_esp_platform::restart::last()` tells the next boot why it happened; the
 fleet agent reports it.
@@ -105,9 +117,9 @@ fleet agent reports it.
 Settings: `ull_esp_platform::settings::load` reads the Wi-Fi name, password and
 fleet server URL saved in the `nvs` partition, falling back to the ones built
 into the firmware. With none, or after the BOOT button is held for 3 seconds
-(`board.watch_setup_button`), or after 5 minutes without Wi-Fi
-(`board.watch_wifi_for_setup`), the board restarts into setup mode
-(`board.run_setup`): it opens the open network `ull-setup-xxxx` (the last four
+(`board.boot_button.watch_for_setup`), or after 5 minutes without Wi-Fi
+(`wifi.watch_for_setup`), the board restarts into setup mode
+(`board.wifi.run_setup`): it opens the open network `ull-setup-xxxx` (the last four
 hex digits of its MAC), and a phone that joins it is shown a page to enter the
 settings. Saving restarts the board with them; setup mode also restarts after
 10 minutes without a request.
