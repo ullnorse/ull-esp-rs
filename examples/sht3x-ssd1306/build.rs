@@ -4,8 +4,8 @@ fn main() {
     rerun_if_changed(&[
         "../../crates",
         "../../boards",
-        "../../../ull-drivers-rs/drivers/ull-sht3x/src",
-        "../../../ull-drivers-rs/drivers/ull-ssd1306/src",
+        "../../../ull-drivers-rs/ull-sht3x/src",
+        "../../../ull-drivers-rs/ull-ssd1306/src",
     ]);
     export_firmware_identity();
     linker_be_nice();
