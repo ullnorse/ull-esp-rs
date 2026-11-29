@@ -1,0 +1,14 @@
+# Settings for ESP32-S3 builds, layered over config.toml by the aliases
+# there (run from the workspace root):
+#
+#   cargo s3-build --release -p <crate>
+#   cargo s3-run --release -p <crate>
+#   cargo s3-clippy --release -p <crate>
+
+[build]
+target = "xtensa-esp32s3-none-elf"
+
+[env]
+# esp-hal's default for the S3: runs on every revision. This overrides the
+# ESP32 value in config.toml.
+ESP_HAL_CONFIG_MIN_CHIP_REVISION = "0"

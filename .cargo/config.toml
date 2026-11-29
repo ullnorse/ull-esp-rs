@@ -5,6 +5,13 @@ rustflags = [
   "-Z", "stack-protector=all",
 ]
 
+[target.xtensa-esp32s3-none-elf]
+runner = "espflash flash --monitor --chip esp32s3"
+rustflags = [
+  "-C", "link-arg=-nostartfiles",
+  "-Z", "stack-protector=all",
+]
+
 [target.riscv32imac-unknown-none-elf]
 runner = "espflash flash --monitor --chip esp32c6"
 rustflags = [
@@ -17,6 +24,11 @@ rustflags = [
 c6-build = "build --config .cargo/esp32c6.toml"
 c6-run = "run --config .cargo/esp32c6.toml"
 c6-clippy = "clippy --config .cargo/esp32c6.toml"
+
+# ESP32-S3 builds: `cargo s3-build --release -p <crate>`.
+s3-build = "build --config .cargo/esp32s3.toml"
+s3-run = "run --config .cargo/esp32s3.toml"
+s3-clippy = "clippy --config .cargo/esp32s3.toml"
 
 [env]
 ESP_LOG = "info"

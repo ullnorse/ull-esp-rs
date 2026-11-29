@@ -141,8 +141,8 @@ When deciding where code belongs, ask one question:
 ## Implications For This Repo
 
 1. `ull-esp-platform` is the ESP stack crate for this repo
-2. `ull-esp-board-devkit-v1` is the current BSP crate for the workspace
-3. future board crates should live under `boards/`
+2. each physical board has its own BSP crate, and the chip is chosen by the board crate through `ull-esp-platform` features (`esp32`, `esp32c6`, `esp32s3`)
+3. board crates live under `boards/`: `ull-esp-board-devkit-v1` (ESP32), `ull-esp-board-pocket` (ESP32-C6) and `ull-esp-board-s3-devkitc` (ESP32-S3)
 4. board crates may compose platform defaults, while still leaving room for caller-provided configuration
 5. examples should keep product policy and task topology
 6. reusable ESP mechanics belong in `platform`, not in examples

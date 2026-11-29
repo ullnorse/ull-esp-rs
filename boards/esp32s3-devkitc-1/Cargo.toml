@@ -1,0 +1,30 @@
+[package]
+name = "ull-esp-board-s3-devkitc"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ESP32-S3-DevKitC-1 (N16R8 clone) board mapping and helpers for ull-esp-rs"
+categories = ["embedded", "hardware-support", "no-std"]
+keywords = ["esp32s3", "board", "devkit", "embedded"]
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+bench = false
+
+[lints]
+workspace = true
+
+[features]
+# The DevKitC-1 v1.1 drives its RGB LED from GPIO38; the initial version, and
+# the default here, uses GPIO48.
+rgb-led-gpio38 = []
+
+[dependencies]
+embassy-executor.workspace = true
+esp-hal.workspace = true
+ull-esp-platform = { path = "../../crates/ull-esp-platform", features = ["esp32s3"] }
+thiserror.workspace = true

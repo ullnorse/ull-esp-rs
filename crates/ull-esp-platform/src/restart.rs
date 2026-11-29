@@ -89,17 +89,16 @@ fn write_note(words: &[u32; NOTE_WORDS]) {
 
 fn chip_reset() -> ChipReset {
     let reason = esp_hal::system::reset_reason();
-    if reason.is_some_and(is_cpu_watchdog) {
-        return ChipReset::Watchdog;
+    if let Some(reset) = reason.and_then(cpu_reset) {
+        return reset;
     }
     match reason {
         Some(SocResetReason::ChipPowerOn) => ChipReset::PowerOn,
-        Some(SocResetReason::CoreSw | SocResetReason::Cpu0Sw) => ChipReset::Software,
+        Some(SocResetReason::CoreSw) => ChipReset::Software,
         Some(
             SocResetReason::CoreMwdt0
             | SocResetReason::CoreMwdt1
             | SocResetReason::CoreRtcWdt
-            | SocResetReason::Cpu0RtcWdt
             | SocResetReason::SysRtcWdt,
         ) => ChipReset::Watchdog,
         Some(SocResetReason::SysBrownOut) => ChipReset::Brownout,
@@ -108,16 +107,39 @@ fn chip_reset() -> ChipReset {
     }
 }
 
-/// The CPU watchdog reset variants differ between chips.
+// The CPU-level reset variants are named differently on each chip: the ESP32
+// and ESP32-C6 number the core (`Cpu0*`), the ESP32-S3 does not (`Cpu*`, one
+// value shared by both cores) and has a CPU software reset of its own.
+
 #[cfg(feature = "esp32")]
-fn is_cpu_watchdog(reason: SocResetReason) -> bool {
-    matches!(reason, SocResetReason::CpuMwdt0)
+fn cpu_reset(reason: SocResetReason) -> Option<ChipReset> {
+    match reason {
+        SocResetReason::CpuMwdt0 | SocResetReason::Cpu0RtcWdt => Some(ChipReset::Watchdog),
+        SocResetReason::Cpu0Sw => Some(ChipReset::Software),
+        _ => None,
+    }
 }
 
-#[cfg(not(feature = "esp32"))]
-fn is_cpu_watchdog(reason: SocResetReason) -> bool {
-    matches!(
-        reason,
-        SocResetReason::Cpu0Mwdt0 | SocResetReason::Cpu0Mwdt1 | SocResetReason::SysSuperWdt
-    )
+#[cfg(feature = "esp32c6")]
+fn cpu_reset(reason: SocResetReason) -> Option<ChipReset> {
+    match reason {
+        SocResetReason::Cpu0Mwdt0
+        | SocResetReason::Cpu0Mwdt1
+        | SocResetReason::Cpu0RtcWdt
+        | SocResetReason::SysSuperWdt => Some(ChipReset::Watchdog),
+        SocResetReason::Cpu0Sw => Some(ChipReset::Software),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "esp32s3")]
+fn cpu_reset(reason: SocResetReason) -> Option<ChipReset> {
+    match reason {
+        SocResetReason::CpuMwdt0
+        | SocResetReason::CpuMwdt1
+        | SocResetReason::CpuRtcWdt
+        | SocResetReason::SysSuperWdt => Some(ChipReset::Watchdog),
+        SocResetReason::CpuSw => Some(ChipReset::Software),
+        _ => None,
+    }
 }

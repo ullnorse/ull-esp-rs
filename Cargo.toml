@@ -5,6 +5,7 @@ members = [
     "crates/ull-esp-platform",
     "boards/esp32-devkit-v1",
     "boards/ull-pocket",
+    "boards/esp32s3-devkitc-1",
     "examples/sht3x-ssd1306",
     "examples/blinky",
     "examples/http-ota",
@@ -17,7 +18,7 @@ license = "MIT"
 repository = "https://github.com/ullnorse/ull-esp-rs"
 rust-version = "1.88"
 
-# Chip features (esp32, esp32c6) are not set here: each board crate picks its
+# Chip features (esp32, esp32c6, esp32s3) are not set here: each board crate picks its
 # chip through `ull-esp-platform`'s features, so one workspace builds for
 # several chips. Build one board's crates at a time (`-p`), with that chip's
 # target for RISC-V chips; see README.
