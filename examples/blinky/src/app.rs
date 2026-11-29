@@ -5,8 +5,7 @@ use embassy_time::Timer;
 use ull_esp_board_devkit_v1::{Board, BoardError};
 
 pub async fn run(_spawner: Spawner) -> Result<(), BoardError> {
-    let mut board = Board::init();
-    let mut led = board.take_status_led()?;
+    let mut led = Board::init().status_led;
     loop {
         led.toggle();
         log::info!("status led toggled");

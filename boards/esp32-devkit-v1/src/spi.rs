@@ -1,52 +1,63 @@
-use crate::pins::Spi2Pins;
-
 use esp_hal::{
     Async,
     gpio::{Level, Output, OutputConfig},
     spi::master::{Config, Spi},
 };
 
-use super::{Board, BoardError};
+use crate::BoardError;
+use crate::pins::{Spi2CsPin, Spi2MisoPin, Spi2MosiPin, Spi2SckPin};
 
-pub(crate) struct Spi2Parts {
-    pub(crate) controller: esp_hal::peripherals::SPI2<'static>,
-    pub(crate) pins: Spi2Pins,
+/// SPI2 and its bus pins, not yet configured. The chip select is separate:
+/// [`Spi2Cs`].
+pub struct Spi2 {
+    controller: esp_hal::peripherals::SPI2<'static>,
+    sck: Spi2SckPin,
+    miso: Spi2MisoPin,
+    mosi: Spi2MosiPin,
 }
 
-impl Spi2Parts {
-    fn into_async_with_config(
-        self,
-        config: Config,
-    ) -> Result<Spi<'static, Async>, esp_hal::spi::master::ConfigError> {
-        ull_esp_platform::spi::init_spi_with_config(
+impl Spi2 {
+    pub(crate) fn new(
+        controller: esp_hal::peripherals::SPI2<'static>,
+        sck: Spi2SckPin,
+        miso: Spi2MisoPin,
+        mosi: Spi2MosiPin,
+    ) -> Self {
+        Self {
+            controller,
+            sck,
+            miso,
+            mosi,
+        }
+    }
+
+    pub fn into_async(self) -> Result<Spi<'static, Async>, BoardError> {
+        self.into_async_with_config(Config::default())
+    }
+
+    pub fn into_async_with_config(self, config: Config) -> Result<Spi<'static, Async>, BoardError> {
+        Ok(ull_esp_platform::spi::init_spi_with_config(
             self.controller,
-            self.pins.sck,
-            self.pins.miso,
-            self.pins.mosi,
+            self.sck,
+            self.miso,
+            self.mosi,
             config,
-        )
+        )?)
     }
 }
 
-impl Board {
-    pub fn take_spi2(&mut self) -> Result<Spi<'static, Async>, BoardError> {
-        self.take_spi2_with_config(Config::default())
+/// The default SPI2 chip select, GPIO5.
+pub struct Spi2Cs {
+    pin: Spi2CsPin,
+}
+
+impl Spi2Cs {
+    pub(crate) fn new(pin: Spi2CsPin) -> Self {
+        Self { pin }
     }
 
-    pub fn take_spi2_with_config(
-        &mut self,
-        config: Config,
-    ) -> Result<Spi<'static, Async>, BoardError> {
-        let parts = self.spi2.take().ok_or(BoardError::AlreadyTaken("spi2"))?;
-        Ok(parts.into_async_with_config(config)?)
-    }
-
-    pub fn take_spi2_cs(&mut self) -> Result<Output<'static>, BoardError> {
-        let pin = self
-            .pins
-            .spi2_cs
-            .take()
-            .ok_or(BoardError::AlreadyTaken("spi2_cs"))?;
-        Ok(Output::new(pin, Level::High, OutputConfig::default()))
+    /// An output driven high: the device starts deselected.
+    pub fn into_output(self) -> Output<'static> {
+        Output::new(self.pin, Level::High, OutputConfig::default())
     }
 }

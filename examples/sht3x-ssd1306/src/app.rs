@@ -25,23 +25,24 @@ pub(crate) static METRICS: FleetMetrics = FleetMetrics::new();
 static WATCHED: [&Pulse; 1] = [&fleet::PULSE];
 
 pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
-    let mut board = Board::init();
-    board.start_watchdog(spawner, &WATCHED)?;
+    let board = Board::init();
+    board.watchdog.start(spawner, &WATCHED)?;
 
     // Settings saved on the board, or setup mode from a phone when there are none.
-    let mut flash = board.take_flash_storage()?;
+    let mut flash = board.flash.into_storage();
     let (settings, source) = settings::load(&mut flash, settings::built_in());
     if let Some(reason) = setup::reason(source) {
         log::info!("setup mode: {reason}");
         match board
+            .wifi
             .run_setup(spawner, flash, settings, ESP_APP_DESC.version())
             .await? {}
     }
-    board.watch_setup_button(spawner)?;
+    board.boot_button.watch_for_setup(spawner)?;
 
     let wifi_config = WifiConfig::new(settings.wifi_ssid.as_str(), settings.wifi_password.as_str());
-    let wifi = board.take_wifi_station(spawner, &wifi_config)?;
-    board.watch_wifi_for_setup(spawner, wifi.stack())?;
+    let wifi = board.wifi.into_station(spawner, &wifi_config)?;
+    wifi.watch_for_setup(spawner)?;
 
     // Check-ins, metrics and signed updates.
     fleet::start(
@@ -53,7 +54,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
         &METRICS,
     )?;
 
-    let i2c_bus = board.take_i2c0_shared()?;
+    let i2c_bus = board.i2c0.into_shared()?;
     spawner.spawn(sensor::sensor_task(I2cDevice::new(i2c_bus))?);
     spawner.spawn(display::display_task(I2cDevice::new(i2c_bus))?);
     Ok(())

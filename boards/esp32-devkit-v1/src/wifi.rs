@@ -3,22 +3,24 @@ use embassy_net::Stack;
 use ull_esp_platform::config::WifiConfig;
 use ull_esp_platform::wifi::{StationNetworkConfig, WifiStackResources};
 
-use super::{Board, BoardError};
+use crate::BoardError;
 
-/// Sockets reserved by `take_wifi_station`: DHCP plus two TCP connections.
-/// Apps that need more pass their own `WifiStackResources` to
-/// `take_wifi_station_with`.
+/// Sockets reserved by [`Wifi::into_station`]: DHCP plus two TCP
+/// connections. Apps that need more pass their own `WifiStackResources` to
+/// [`Wifi::into_station_with`].
 pub const DEFAULT_WIFI_SOCKETS: usize = 3;
 
 static DEFAULT_WIFI_STACK_RESOURCES: WifiStackResources<DEFAULT_WIFI_SOCKETS> =
     WifiStackResources::new();
 
-pub struct WifiStation {
-    stack: Stack<'static>,
+/// The Wi-Fi radio, not yet started: a station ([`Wifi::into_station`]) or
+/// setup mode ([`Wifi::run_setup`]).
+pub struct Wifi {
+    pub(crate) peripheral: esp_hal::peripherals::WIFI<'static>,
 }
 
-pub(super) struct WifiParts {
-    pub(super) peripheral: esp_hal::peripherals::WIFI<'static>,
+pub struct WifiStation {
+    stack: Stack<'static>,
 }
 
 impl WifiStation {
@@ -27,14 +29,14 @@ impl WifiStation {
     }
 }
 
-impl Board {
+impl Wifi {
     /// Wi-Fi station with DHCP and [`DEFAULT_WIFI_SOCKETS`] sockets.
-    pub fn take_wifi_station(
-        &mut self,
+    pub fn into_station(
+        self,
         spawner: Spawner,
         config: &WifiConfig<'_>,
     ) -> Result<WifiStation, BoardError> {
-        self.take_wifi_station_with(
+        self.into_station_with(
             spawner,
             config,
             StationNetworkConfig::default(),
@@ -46,19 +48,18 @@ impl Board {
     ///
     /// ```ignore
     /// static RESOURCES: WifiStackResources<6> = WifiStackResources::new();
-    /// board.take_wifi_station_with(spawner, &config, StationNetworkConfig::dhcpv4(), &RESOURCES)?;
+    /// board.wifi.into_station_with(spawner, &config, StationNetworkConfig::dhcpv4(), &RESOURCES)?;
     /// ```
-    pub fn take_wifi_station_with<const SOCKETS: usize>(
-        &mut self,
+    pub fn into_station_with<const SOCKETS: usize>(
+        self,
         spawner: Spawner,
         config: &WifiConfig<'_>,
         net_config: StationNetworkConfig,
         resources: &'static WifiStackResources<SOCKETS>,
     ) -> Result<WifiStation, BoardError> {
-        let parts = self.wifi.take().ok_or(BoardError::AlreadyTaken("wifi"))?;
         let stack = ull_esp_platform::wifi::start_station(
             spawner,
-            parts.peripheral,
+            self.peripheral,
             config,
             net_config,
             resources,

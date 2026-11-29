@@ -1,41 +1,40 @@
-use crate::pins::Uart2Pins;
-
 use esp_hal::{
     Async,
     uart::{Config, Uart},
 };
 
-use super::{Board, BoardError};
+use crate::BoardError;
+use crate::pins::{Uart2RxPin, Uart2TxPin};
 
-pub(crate) struct Uart2Parts {
-    pub(crate) controller: esp_hal::peripherals::UART2<'static>,
-    pub(crate) pins: Uart2Pins,
+/// UART2 on GPIO17 (TX) and GPIO16 (RX), not yet configured.
+pub struct Uart2 {
+    controller: esp_hal::peripherals::UART2<'static>,
+    tx: Uart2TxPin,
+    rx: Uart2RxPin,
 }
 
-impl Uart2Parts {
-    fn into_async_with_config(
+impl Uart2 {
+    pub(crate) fn new(
+        controller: esp_hal::peripherals::UART2<'static>,
+        tx: Uart2TxPin,
+        rx: Uart2RxPin,
+    ) -> Self {
+        Self { controller, tx, rx }
+    }
+
+    pub fn into_async(self) -> Result<Uart<'static, Async>, BoardError> {
+        self.into_async_with_config(Config::default())
+    }
+
+    pub fn into_async_with_config(
         self,
         config: Config,
-    ) -> Result<Uart<'static, Async>, esp_hal::uart::ConfigError> {
-        ull_esp_platform::uart::init_uart_with_config(
-            self.controller,
-            self.pins.tx,
-            self.pins.rx,
-            config,
-        )
-    }
-}
-
-impl Board {
-    pub fn take_uart2(&mut self) -> Result<Uart<'static, Async>, BoardError> {
-        self.take_uart2_with_config(Config::default())
-    }
-
-    pub fn take_uart2_with_config(
-        &mut self,
-        config: Config,
     ) -> Result<Uart<'static, Async>, BoardError> {
-        let parts = self.uart2.take().ok_or(BoardError::AlreadyTaken("uart2"))?;
-        Ok(parts.into_async_with_config(config)?)
+        Ok(ull_esp_platform::uart::init_uart_with_config(
+            self.controller,
+            self.tx,
+            self.rx,
+            config,
+        )?)
     }
 }

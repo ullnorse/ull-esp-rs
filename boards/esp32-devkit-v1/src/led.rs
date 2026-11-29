@@ -2,13 +2,13 @@ use crate::pins::StatusLedPin;
 
 use esp_hal::gpio::{Level, Output, OutputConfig};
 
-use super::{Board, BoardError};
-
+/// The blue status LED on GPIO2.
 pub struct StatusLed {
     pin: Output<'static>,
 }
 
 impl StatusLed {
+    /// Starts off.
     pub(crate) fn new(pin: StatusLedPin) -> Self {
         Self {
             pin: Output::new(pin, Self::off_level(), OutputConfig::default()),
@@ -33,16 +33,5 @@ impl StatusLed {
 
     const fn off_level() -> Level {
         Level::Low
-    }
-}
-
-impl Board {
-    pub fn take_status_led(&mut self) -> Result<StatusLed, BoardError> {
-        let pin = self
-            .pins
-            .status_led
-            .take()
-            .ok_or(BoardError::AlreadyTaken("status_led"))?;
-        Ok(StatusLed::new(pin))
     }
 }
