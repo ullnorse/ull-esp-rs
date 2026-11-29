@@ -1,5 +1,6 @@
 //! "ullnorse" assembles from particles flying in from off screen, gets an
-//! underline, then blows apart into streaks.
+//! underline and a few sparkles while it holds, then blows apart into
+//! streaks.
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::mono_font::ascii::FONT_10X20;
@@ -16,7 +17,7 @@ pub const MAX: usize = 800;
 const BASELINE: i32 = 36;
 const FLIGHT: f32 = 0.6;
 /// When the logo blows apart.
-pub const EXPLODE_AT: f32 = 1.7;
+pub const EXPLODE_AT: f32 = 4.0;
 
 #[derive(Copy, Clone)]
 pub struct Particle {
@@ -93,6 +94,7 @@ pub fn draw(parts: &[Particle], gray: &mut Gray, t: f32) {
                 add(gray, x, BASELINE + 4, 255);
             }
         }
+        sparkles(parts, gray, t);
     } else {
         let tau = t - EXPLODE_AT;
         for p in parts {
@@ -111,5 +113,40 @@ pub fn draw(parts: &[Particle], gray: &mut Gray, t: f32) {
                 *g = (*g).max(level / 2);
             }
         }
+    }
+}
+
+/// Start times of the sparkles during the hold.
+const SPARKLES: [f32; 6] = [1.5, 1.9, 2.3, 2.7, 3.1, 3.5];
+const SPARKLE_LIFE: f32 = 0.35;
+
+/// Four-point stars that grow and shrink on letter pixels.
+fn sparkles(parts: &[Particle], gray: &mut Gray, t: f32) {
+    if parts.is_empty() {
+        return;
+    }
+    for (n, &start) in SPARKLES.iter().enumerate() {
+        let k = (t - start) / SPARKLE_LIFE;
+        if !(0.0..1.0).contains(&k) {
+            continue;
+        }
+        // Spread the picks over the word: walk the particle list by a stride.
+        let p = &parts[(n * 137 + 41) % parts.len()];
+        let (x, y) = (p.tx as i32, p.ty as i32);
+        let size = (sin(k * core::f32::consts::PI) * 6.0) as i32;
+        for d in 1..=size {
+            let level = (255 - d * 255 / (size + 1)) as u8;
+            add(gray, x + d, y, level);
+            add(gray, x - d, y, level);
+            add(gray, x, y + d, level);
+            add(gray, x, y - d, level);
+            if d <= size / 2 {
+                add(gray, x + d, y + d, level / 2);
+                add(gray, x - d, y - d, level / 2);
+                add(gray, x + d, y - d, level / 2);
+                add(gray, x - d, y + d, level / 2);
+            }
+        }
+        add(gray, x, y, 255);
     }
 }

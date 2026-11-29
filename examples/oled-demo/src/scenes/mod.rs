@@ -7,6 +7,8 @@ mod fire;
 mod life;
 pub mod logo;
 mod metaballs;
+mod morph;
+mod plasma;
 mod torus;
 mod tunnel;
 mod warp;
@@ -18,6 +20,8 @@ pub const SCRATCH: usize = 40 * 1024;
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum Scene {
     Logo,
+    Plasma,
+    Morph,
     Tunnel,
     Torus,
     Metaballs,
@@ -30,6 +34,8 @@ impl Scene {
     pub fn name(self) -> &'static str {
         match self {
             Scene::Logo => "logo",
+            Scene::Plasma => "plasma",
+            Scene::Morph => "point morph",
             Scene::Tunnel => "tunnel",
             Scene::Torus => "gouraud torus, z-buffer",
             Scene::Metaballs => "metaballs",
@@ -42,6 +48,7 @@ impl Scene {
 
 pub struct Scenes {
     scratch: [u8; SCRATCH],
+    sin: [u8; 256],
     stars: [warp::Star; warp::STARS],
     particles: [logo::Particle; logo::MAX],
     particle_count: usize,
@@ -53,6 +60,7 @@ impl Scenes {
     pub const fn new() -> Self {
         Self {
             scratch: [0; SCRATCH],
+            sin: [0; 256],
             stars: [warp::Star::ZERO; warp::STARS],
             particles: [logo::Particle::ZERO; logo::MAX],
             particle_count: 0,
@@ -63,6 +71,10 @@ impl Scenes {
 
     pub fn setup(&mut self, seed: u32) {
         self.rng = Rng(seed | 1);
+        for (i, v) in self.sin.iter_mut().enumerate() {
+            let a = i as f32 * core::f32::consts::TAU / 256.0;
+            *v = (127.5 + 127.0 * crate::gfx::sin(a)) as u8;
+        }
     }
 
     pub fn enter(&mut self, scene: Scene, gray: &mut Gray) {
@@ -72,7 +84,8 @@ impl Scenes {
         }
         self.last_t = -1.0;
         match scene {
-            Scene::Torus => {}
+            Scene::Torus | Scene::Morph => {}
+            Scene::Plasma => plasma::enter(&mut self.scratch),
             Scene::Logo => {
                 self.particle_count =
                     logo::enter(&mut self.scratch, &mut self.particles, &mut self.rng);
@@ -89,6 +102,8 @@ impl Scenes {
         let dt = if self.last_t < 0.0 { 0.0 } else { (t - self.last_t).clamp(0.0, 0.1) };
         self.last_t = t;
         match scene {
+            Scene::Plasma => plasma::draw(&self.scratch, &self.sin, gray, t),
+            Scene::Morph => morph::draw(gray, t),
             Scene::Logo => logo::draw(&self.particles[..self.particle_count], gray, t),
             Scene::Tunnel => tunnel::draw(&self.scratch, gray, t),
             Scene::Torus => torus::draw(&mut self.scratch, gray, t),

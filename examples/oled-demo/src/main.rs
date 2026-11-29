@@ -6,6 +6,7 @@ use embassy_executor::Spawner;
 mod app;
 mod frame;
 mod gfx;
+mod reel;
 mod render;
 mod scenes;
 

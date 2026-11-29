@@ -1,10 +1,12 @@
 # oled-demo
 
-A 10-second reel on a 128x64 SSD1306 over I2C, looping: "ullnorse" assembles
-from particles and explodes into a star warp, then a tunnel, a Gouraud-shaded
-torus with a z-buffer, metaballs, Game of Life at one generation per frame,
-and fire rising off the logo. BOOT restarts the reel after a short black gap,
-so you can start filming on the cut.
+A 30-second reel on a 128x64 SSD1306 over I2C, looping. "ullnorse"
+assembles from particles, holds with an underline, subtitle and sparkles,
+then explodes into a star warp. After that: a tunnel, a Gouraud-shaded torus
+with a z-buffer, plasma, metaballs, Game of Life at one generation per frame,
+a point cloud morphing sphere -> cube -> torus, and fire rising off the logo.
+BOOT restarts the reel after a short black gap, so you can start filming on
+the cut. The shot list is in `src/reel.rs`.
 
 Wiring: ESP32 DevKit V1, panel on I2C0 (SDA GPIO21, SCL GPIO22), address 0x3C.
 
