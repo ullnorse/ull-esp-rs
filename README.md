@@ -33,7 +33,6 @@ ull-esp-rs/
     ├── blinky/
     ├── http-ota/
     ├── max30101-raw/
-    ├── s3-fleet-node/
     ├── ota-layout/
     ├── s3-fleet-node/
     └── sht3x-ssd1306/
