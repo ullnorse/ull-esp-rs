@@ -46,7 +46,10 @@ pub fn app_desc(prefix: &[u8]) -> Result<AppDescPrefix<'_>, ImagePrefixError> {
 pub enum ImagePrefixError {
     TooShort,
     /// The header names another chip than the one expected.
-    WrongChip { image: u16, expected: u16 },
+    WrongChip {
+        image: u16,
+        expected: u16,
+    },
     InvalidHeaderMagic(u8),
     InvalidAppDescriptorMagic(u32),
 }
@@ -128,7 +131,10 @@ mod tests {
                 expected: 0
             })
         );
-        assert_eq!(check_chip(&prefix[..13], 9), Err(ImagePrefixError::TooShort));
+        assert_eq!(
+            check_chip(&prefix[..13], 9),
+            Err(ImagePrefixError::TooShort)
+        );
         // An ESP32 image has chip_id 0.
         assert_eq!(check_chip(&valid_prefix(), CHIP_ID_ESP32), Ok(()));
     }
