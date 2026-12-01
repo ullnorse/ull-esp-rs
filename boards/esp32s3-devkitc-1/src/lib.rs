@@ -42,7 +42,10 @@
 //! allocator region; not needed yet).
 //!
 //! Checked on hardware: the I2C bus on GPIO8/9, the console on the bridge
-//! port. Not checked: the RGB LED GPIO of this clone.
+//! port, Wi-Fi station and fleet check-ins, signed OTA updates with bootloader
+//! rollback (`examples/s3-fleet-node`, details in
+//! `examples/ota-layout/README.md`). Not checked: the RGB LED GPIO of this
+//! clone, setup mode and the BOOT-button setup watch on this board.
 
 mod button;
 mod error;

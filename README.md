@@ -33,7 +33,9 @@ ull-esp-rs/
     ├── blinky/
     ├── http-ota/
     ├── max30101-raw/
+    ├── s3-fleet-node/
     ├── ota-layout/
+    ├── s3-fleet-node/
     └── sht3x-ssd1306/
 ```
 
@@ -45,7 +47,7 @@ ull-esp-rs/
 - `ull-esp-core`: hardware-free logic (otadata rules, image header and app descriptor checks, OTA signature verification, HTTP response parsing, the fleet check-in protocol, restart notes). Builds and tests on the host.
 - `ull-esp-platform`: reusable runtime, Wi-Fi, flash, OTA, fleet agent, restart reasons, watchdog, and peripheral helpers for ESP32 projects using Embassy.
 - `ull-esp-board-devkit-v1`: ESP32 DevKit V1 board mapping and convenience helpers built on `ull-esp-platform`.
-- `ull-esp-board-s3-devkitc`: ESP32-S3-DevKitC-1 clone pin map, BOOT button, RGB LED pin, default I2C bus on GPIO8/9, and the pins to avoid. Runs the `max30101-raw` example on hardware.
+- `ull-esp-board-s3-devkitc`: ESP32-S3-DevKitC-1 clone pin map, BOOT button, RGB LED pin, default I2C bus on GPIO8/9, and the pins to avoid. Also has Wi-Fi, setup mode and the BOOT-button setup watch like the DevKit V1 board. Runs the `max30101-raw` and `s3-fleet-node` examples on hardware.
 - `ull-esp-board-pocket`: ull-pocket (ESP32-C6) pin map, buttons, user LED, charger control, e-paper bus and the board's firmware rules. Not run on hardware yet.
 
 ## Chips
@@ -131,6 +133,7 @@ Lower-level platform helpers remain available under module-qualified paths such 
 - `examples/blinky`: smallest board smoke test for runtime startup and the status LED.
 - `examples/pocket-hello`: first power-up test for ull-pocket (ESP32-C6): buttons, user LED, USB power and wake lines.
 - `examples/max30101-raw`: raw red/IR samples of a MAX30101 (Heart rate 4 click) as CSV over the console, on the ESP32-S3-DevKitC-1.
+- `examples/s3-fleet-node`: ESP32-S3 fleet node: Wi-Fi check-ins reporting uptime, signed OTA updates with bootloader rollback, BOOT-held setup mode. No sensor.
 - `examples/sht3x-ssd1306`: fleet node: SHT3x readings on an SSD1306 and reported to the ull-fleet server, with signed OTA updates.
 - `examples/http-ota`: the fleet agent alone (heartbeats and OTA), no sensors.
 - `examples/ota-layout`: bootloader and partition table for the OTA examples, first-flash and update-image commands, install checks.
