@@ -1,0 +1,27 @@
+[package]
+name = "s3-fleet-node"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "s3-fleet-node"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# Test image for the OTA rollback check: panics right after boot.
+panic-at-boot = []
+
+[dependencies]
+embassy-executor.workspace = true
+embassy-time.workspace = true
+esp-hal.workspace = true
+esp-rtos.workspace = true
+log.workspace = true
+ull-esp-board-s3-devkitc = { path = "../../boards/esp32s3-devkitc-1" }
+ull-esp-platform = { path = "../../crates/ull-esp-platform" }
