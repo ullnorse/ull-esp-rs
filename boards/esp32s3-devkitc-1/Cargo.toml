@@ -25,6 +25,7 @@ rgb-led-gpio38 = []
 
 [dependencies]
 embassy-executor.workspace = true
+embassy-net.workspace = true
 esp-hal.workspace = true
 ull-esp-platform = { path = "../../crates/ull-esp-platform", features = ["esp32s3"] }
 thiserror.workspace = true

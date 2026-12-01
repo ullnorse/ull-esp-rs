@@ -6,6 +6,8 @@ pub enum BoardError {
     I2c(#[from] esp_hal::i2c::master::ConfigError),
     #[error(transparent)]
     Platform(#[from] ull_esp_platform::error::EspError),
+    #[error("failed to spawn {0} task")]
+    TaskSpawn(&'static str),
     #[error("cannot start a task: {0:?}")]
     Spawn(#[from] embassy_executor::SpawnError),
 }

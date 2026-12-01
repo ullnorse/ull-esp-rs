@@ -48,6 +48,8 @@ mod button;
 mod error;
 mod i2c;
 pub mod pins;
+mod setup;
+mod wifi;
 
 use esp_hal::peripherals as p;
 use ull_esp_platform::flash::Flash;
@@ -57,12 +59,14 @@ pub use button::BootButton;
 pub use error::BoardError;
 pub use i2c::I2c0;
 pub use pins::RGB_LED_GPIO;
+pub use wifi::{DEFAULT_WIFI_SOCKETS, Wifi, WifiStation};
 
 /// The peripherals the DevKitC-1 mapping uses. Build it with [`take_board!`],
 /// which moves only these fields out of `esp_hal::peripherals::Peripherals`.
 pub struct BoardParts {
     pub timg1: p::TIMG1<'static>,
     pub flash: p::FLASH<'static>,
+    pub wifi: p::WIFI<'static>,
     pub i2c0: p::I2C0<'static>,
     pub gpio0: pins::BootButtonPin,
     pub gpio8: pins::I2c0SdaPin,
@@ -87,6 +91,7 @@ macro_rules! take_board {
         $crate::Board::from_parts($crate::BoardParts {
             timg1: $peripherals.TIMG1,
             flash: $peripherals.FLASH,
+            wifi: $peripherals.WIFI,
             i2c0: $peripherals.I2C0,
             gpio0: $peripherals.GPIO0,
             gpio8: $peripherals.GPIO8,
@@ -108,6 +113,7 @@ pub struct Board {
     /// TIMG1, for the task and hardware watchdog.
     pub watchdog: Watchdog,
     pub flash: Flash,
+    pub wifi: Wifi,
     /// I2C0 on GPIO8 (SDA) and GPIO9 (SCL).
     pub i2c0: I2c0,
     /// The BOOT button on GPIO0, set up as an input.
@@ -136,6 +142,9 @@ impl Board {
         Self {
             watchdog: Watchdog::new(parts.timg1),
             flash: Flash::new(parts.flash),
+            wifi: Wifi {
+                peripheral: parts.wifi,
+            },
             i2c0: I2c0::new(parts.i2c0, parts.gpio9, parts.gpio8),
             boot_button: BootButton::new(parts.gpio0),
             rgb_led: parts.rgb_led,
