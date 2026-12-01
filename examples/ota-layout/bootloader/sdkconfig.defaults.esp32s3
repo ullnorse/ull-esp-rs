@@ -1,0 +1,2 @@
+# The DevKitC-1 clone on hand has 8 MB flash (espflash board-info).
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y

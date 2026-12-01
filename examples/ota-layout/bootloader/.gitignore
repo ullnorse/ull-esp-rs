@@ -1,3 +1,7 @@
 build/
+build-*/
 sdkconfig
 sdkconfig.old
+sdkconfig.esp32
+sdkconfig.esp32s3
+*.old
