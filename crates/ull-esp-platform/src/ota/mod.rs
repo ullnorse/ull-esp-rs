@@ -36,6 +36,8 @@ pub enum OtaError {
     ImageTooSmallForValidation,
     #[error("invalid ESP image header magic byte: {0:#x}")]
     InvalidImageHeaderMagic(u8),
+    #[error("image is built for chip id {image}, this device is chip id {expected}")]
+    WrongChip { image: u16, expected: u16 },
     #[error("invalid ESP app descriptor magic word: {0:#x}")]
     InvalidAppDescriptorMagic(u32),
     #[error("image secure_version {image} is older than the running firmware ({running})")]
@@ -70,6 +72,7 @@ impl From<ImagePrefixError> for OtaError {
     fn from(value: ImagePrefixError) -> Self {
         match value {
             ImagePrefixError::TooShort => Self::ImageTooSmallForValidation,
+            ImagePrefixError::WrongChip { image, expected } => Self::WrongChip { image, expected },
             ImagePrefixError::InvalidHeaderMagic(magic) => Self::InvalidImageHeaderMagic(magic),
             ImagePrefixError::InvalidAppDescriptorMagic(magic) => {
                 Self::InvalidAppDescriptorMagic(magic)

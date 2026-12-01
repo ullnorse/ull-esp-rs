@@ -3,6 +3,12 @@
 pub const APP_IMAGE_MAGIC: u8 = 0xE9;
 pub const APP_DESC_MAGIC_OFFSET: usize = 32;
 pub const APP_DESC_MAGIC_WORD: u32 = 0xABCD_5432;
+/// Offset of the little-endian `chip_id` field in the image header.
+pub const CHIP_ID_OFFSET: usize = 12;
+/// `chip_id` values of `esp_image_header_t` (esp_app_format.h).
+pub const CHIP_ID_ESP32: u16 = 0;
+pub const CHIP_ID_ESP32C6: u16 = 13;
+pub const CHIP_ID_ESP32S3: u16 = 9;
 /// Bytes needed before [`validate_prefix`] can run.
 pub const APP_IMAGE_PREFIX_LEN: usize = APP_DESC_MAGIC_OFFSET + core::mem::size_of::<u32>();
 /// Bytes needed before [`app_desc`] can run: the descriptor up to and
@@ -39,8 +45,27 @@ pub fn app_desc(prefix: &[u8]) -> Result<AppDescPrefix<'_>, ImagePrefixError> {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ImagePrefixError {
     TooShort,
+    /// The header names another chip than the one expected.
+    WrongChip { image: u16, expected: u16 },
     InvalidHeaderMagic(u8),
     InvalidAppDescriptorMagic(u32),
+}
+
+/// The chip an image was built for, from its header.
+pub fn chip_id(prefix: &[u8]) -> Result<u16, ImagePrefixError> {
+    let Some(bytes) = prefix.get(CHIP_ID_OFFSET..CHIP_ID_OFFSET + 2) else {
+        return Err(ImagePrefixError::TooShort);
+    };
+    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+/// Fails unless the image header names `expected` as its chip.
+pub fn check_chip(prefix: &[u8], expected: u16) -> Result<(), ImagePrefixError> {
+    let image = chip_id(prefix)?;
+    if image != expected {
+        return Err(ImagePrefixError::WrongChip { image, expected });
+    }
+    Ok(())
 }
 
 /// Checks the image header magic byte and the app descriptor magic word that
@@ -88,6 +113,24 @@ mod tests {
             })
         );
         assert_eq!(app_desc(&image[..60]), Err(ImagePrefixError::TooShort));
+    }
+
+    #[test]
+    fn checks_chip_id() {
+        let mut prefix = valid_prefix();
+        prefix[CHIP_ID_OFFSET] = 9;
+        assert_eq!(chip_id(&prefix), Ok(CHIP_ID_ESP32S3));
+        assert_eq!(check_chip(&prefix, CHIP_ID_ESP32S3), Ok(()));
+        assert_eq!(
+            check_chip(&prefix, CHIP_ID_ESP32),
+            Err(ImagePrefixError::WrongChip {
+                image: 9,
+                expected: 0
+            })
+        );
+        assert_eq!(check_chip(&prefix[..13], 9), Err(ImagePrefixError::TooShort));
+        // An ESP32 image has chip_id 0.
+        assert_eq!(check_chip(&valid_prefix(), CHIP_ID_ESP32), Ok(()));
     }
 
     #[test]

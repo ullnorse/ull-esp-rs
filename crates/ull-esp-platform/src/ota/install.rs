@@ -2,13 +2,21 @@ use esp_bootloader_esp_idf::ota::OtaImageState;
 use esp_bootloader_esp_idf::partitions::AppPartitionSubType;
 use esp_storage::FlashStorage;
 use sha2::{Digest, Sha256};
-use ull_esp_core::image::{APP_DESC_PREFIX_LEN, app_desc};
+use ull_esp_core::image::{APP_DESC_PREFIX_LEN, app_desc, check_chip};
 use ull_esp_core::signature::{PUBLIC_KEY_LEN, SIGNATURE_LEN, verify_image};
 
 use crate::flash::FlashStorageDevice;
 
 use super::slots::{UpdateTarget, activate_partition, next_update_target};
 use super::{FLASH_SECTOR_SIZE, OtaError};
+
+/// The `chip_id` an image for this firmware's chip carries in its header.
+#[cfg(feature = "esp32")]
+const CHIP_ID: u16 = ull_esp_core::image::CHIP_ID_ESP32;
+#[cfg(feature = "esp32s3")]
+const CHIP_ID: u16 = ull_esp_core::image::CHIP_ID_ESP32S3;
+#[cfg(feature = "esp32c6")]
+const CHIP_ID: u16 = ull_esp_core::image::CHIP_ID_ESP32C6;
 
 const SECTOR: usize = FLASH_SECTOR_SIZE as usize;
 
@@ -149,8 +157,9 @@ impl PartitionWriter {
 /// Order of checks:
 /// 1. `begin`: size fits, and the signature over the claimed digest verifies
 ///    (when a public key is given). Nothing is erased if this fails.
-/// 2. `write_chunk`: the ESP image header and app descriptor (magic words and
-///    the anti-rollback `secure_version`), before the first sector is erased.
+/// 2. `write_chunk`: the ESP image header and app descriptor (magic words,
+///    the chip the image was built for, and the anti-rollback
+///    `secure_version`), before the first sector is erased.
 /// 3. `finish`: byte count and the SHA-256 of what was written equals the
 ///    signed digest. Only then is otadata switched to the new partition.
 ///
@@ -220,6 +229,7 @@ impl<'a> UpdateInstaller<'a> {
             self.prefix_len += take;
 
             if self.prefix_len == APP_DESC_PREFIX_LEN {
+                check_chip(&self.prefix, CHIP_ID)?;
                 let desc = app_desc(&self.prefix)?;
                 if desc.secure_version < self.min_secure_version {
                     return Err(OtaError::Rollback {
