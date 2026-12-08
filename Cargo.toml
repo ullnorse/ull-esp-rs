@@ -12,7 +12,8 @@ members = [
     "examples/pocket-hello",
     "examples/max30101-raw",
     "examples/s3-fleet-node",
-    "examples/oled-demo"
+    "examples/oled-demo",
+    "examples/round-clock"
 ]
 
 [workspace.package]

@@ -34,6 +34,7 @@ ull-esp-rs/
     ├── http-ota/
     ├── max30101-raw/
     ├── ota-layout/
+    ├── round-clock/
     ├── s3-fleet-node/
     └── sht3x-ssd1306/
 ```
@@ -135,6 +136,7 @@ Lower-level platform helpers remain available under module-qualified paths such 
 - `examples/s3-fleet-node`: ESP32-S3 fleet node: Wi-Fi check-ins reporting uptime, signed OTA updates with bootloader rollback, BOOT-held setup mode. No sensor.
 - `examples/sht3x-ssd1306`: fleet node: SHT3x readings on an SSD1306 and reported to the ull-fleet server, with signed OTA updates.
 - `examples/http-ota`: the fleet agent alone (heartbeats and OTA), no sensors.
+- `examples/round-clock`: analog clock on a 1.28" round GC9A01 TFT over SPI, on the ESP32-S3-DevKitC-1. Draws the same frame as the jumperwire simulator's round clock.
 - `examples/ota-layout`: bootloader and partition table for the OTA examples, first-flash and update-image commands, install checks.
 
 ## Fleet agent
