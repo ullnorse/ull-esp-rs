@@ -8,6 +8,10 @@ use esp_hal::peripherals as p;
 pub type BootButtonPin = p::GPIO0<'static>;
 pub type I2c0SdaPin = p::GPIO8<'static>;
 pub type I2c0SclPin = p::GPIO9<'static>;
+pub type Spi2CsPin = p::GPIO10<'static>;
+pub type Spi2MosiPin = p::GPIO11<'static>;
+pub type Spi2SckPin = p::GPIO12<'static>;
+pub type Spi2MisoPin = p::GPIO13<'static>;
 /// Addressable RGB LED data line, GPIO [`RGB_LED_GPIO`].
 pub type RgbLedPin = AnyPin<'static>;
 

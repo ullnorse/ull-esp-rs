@@ -15,6 +15,7 @@
 //! | 0 | BOOT button, low while pressed; strapping pin (user guide, datasheet 3.1) |
 //! | 8 (SDA), 9 (SCL) | default I2C0 bus, 400 kHz; no free-standing pull-ups on the board |
 //! | 48 ([`RGB_LED_GPIO`]) | addressable RGB LED (WS2812-type), initial board version; v1.1 uses 38 |
+//! | 10 (CS), 11 (MOSI), 12 (SCK), 13 (MISO) | default SPI2 bus, the chip's FSPI IO MUX pins (datasheet 2.3) |
 //! | 19, 20 | native USB (USB-Serial-JTAG D-, D+) |
 //! | 43, 44 | console UART0 TX, RX, wired to the USB-to-UART bridge port |
 //!
@@ -52,6 +53,7 @@ mod error;
 mod i2c;
 pub mod pins;
 mod setup;
+mod spi;
 mod wifi;
 
 use esp_hal::peripherals as p;
@@ -62,6 +64,7 @@ pub use button::BootButton;
 pub use error::BoardError;
 pub use i2c::I2c0;
 pub use pins::RGB_LED_GPIO;
+pub use spi::{Spi2, Spi2Cs};
 pub use wifi::{DEFAULT_WIFI_SOCKETS, Wifi, WifiStation};
 
 /// The peripherals the DevKitC-1 mapping uses. Build it with [`take_board!`],
@@ -71,9 +74,14 @@ pub struct BoardParts {
     pub flash: p::FLASH<'static>,
     pub wifi: p::WIFI<'static>,
     pub i2c0: p::I2C0<'static>,
+    pub spi2: p::SPI2<'static>,
     pub gpio0: pins::BootButtonPin,
     pub gpio8: pins::I2c0SdaPin,
     pub gpio9: pins::I2c0SclPin,
+    pub gpio10: pins::Spi2CsPin,
+    pub gpio11: pins::Spi2MosiPin,
+    pub gpio12: pins::Spi2SckPin,
+    pub gpio13: pins::Spi2MisoPin,
     pub rgb_led: pins::RgbLedPin,
 }
 
@@ -96,9 +104,14 @@ macro_rules! take_board {
             flash: $peripherals.FLASH,
             wifi: $peripherals.WIFI,
             i2c0: $peripherals.I2C0,
+            spi2: $peripherals.SPI2,
             gpio0: $peripherals.GPIO0,
             gpio8: $peripherals.GPIO8,
             gpio9: $peripherals.GPIO9,
+            gpio10: $peripherals.GPIO10,
+            gpio11: $peripherals.GPIO11,
+            gpio12: $peripherals.GPIO12,
+            gpio13: $peripherals.GPIO13,
             rgb_led: $crate::__rgb_led_pin!($peripherals),
         })
     };
@@ -119,6 +132,10 @@ pub struct Board {
     pub wifi: Wifi,
     /// I2C0 on GPIO8 (SDA) and GPIO9 (SCL).
     pub i2c0: I2c0,
+    /// SPI2 on GPIO12 (SCK), GPIO11 (MOSI) and GPIO13 (MISO).
+    pub spi2: Spi2,
+    /// The SPI2 chip select on GPIO10.
+    pub spi2_cs: Spi2Cs,
     /// The BOOT button on GPIO0, set up as an input.
     pub boot_button: BootButton,
     /// The addressable RGB LED data pin, [`RGB_LED_GPIO`]. Drive it with the
@@ -149,6 +166,8 @@ impl Board {
                 peripheral: parts.wifi,
             },
             i2c0: I2c0::new(parts.i2c0, parts.gpio9, parts.gpio8),
+            spi2: Spi2::new(parts.spi2, parts.gpio12, parts.gpio13, parts.gpio11),
+            spi2_cs: Spi2Cs::new(parts.gpio10),
             boot_button: BootButton::new(parts.gpio0),
             rgb_led: parts.rgb_led,
         }
