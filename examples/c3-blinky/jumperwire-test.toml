@@ -1,0 +1,43 @@
+# Headless circuit + firmware tests for c3-blinky (`jumperwire test examples/c3-blinky/jumperwire-test.toml`).
+
+layout = "board.json"
+firmware = "../../target/riscv32imc-unknown-none-elf/release/c3-blinky"
+duration = "1.8s"
+
+[[test]]
+name = "c3-blinky toggles GPIO0 LED every 500 ms"
+
+  [[test.expect]]
+  serial_contains = "led toggled (1)"
+
+  [[test.expect]]
+  serial_contains = "led toggled (3)"
+
+  [[test.expect]]
+  serial_not_contains = "PANIC"
+
+  [[test.expect]]
+  led = "d1"
+  lit = true
+  at = "250ms"
+
+  [[test.expect]]
+  led = "d1"
+  lit = false
+  at = "750ms"
+
+  [[test.expect]]
+  led = "d1"
+  lit = true
+  at = "1.25s"
+
+  [[test.expect]]
+  pin = "GPIO0"
+  min_edges = 3
+
+  [[test.expect]]
+  led = "d1"
+  max_ma = 10
+
+  [[test.expect]]
+  no_warnings = true

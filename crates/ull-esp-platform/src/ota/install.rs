@@ -12,6 +12,8 @@ use super::{FLASH_SECTOR_SIZE, OtaError};
 /// The `chip_id` an image for this firmware's chip carries in its header.
 #[cfg(feature = "esp32")]
 const CHIP_ID: u16 = ull_esp_core::image::CHIP_ID_ESP32;
+#[cfg(feature = "esp32c3")]
+const CHIP_ID: u16 = ull_esp_core::image::CHIP_ID_ESP32C3;
 #[cfg(feature = "esp32s3")]
 const CHIP_ID: u16 = ull_esp_core::image::CHIP_ID_ESP32S3;
 #[cfg(feature = "esp32c6")]

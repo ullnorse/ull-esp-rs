@@ -1,0 +1,13 @@
+# Settings for ESP32-C3 builds, layered over config.toml by the aliases
+# there (run from the workspace root):
+#
+#   cargo c3-build --release -p <crate>
+#   cargo c3-run --release -p <crate>
+#   cargo c3-clippy --release -p <crate>
+
+[build]
+target = "riscv32imc-unknown-none-elf"
+
+[env]
+# esp-hal's default for the C3: runs on every revision.
+ESP_HAL_CONFIG_MIN_CHIP_REVISION = "0"

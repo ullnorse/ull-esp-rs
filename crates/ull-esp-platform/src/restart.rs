@@ -107,9 +107,9 @@ fn chip_reset() -> ChipReset {
     }
 }
 
-// The CPU-level reset variants are named differently on each chip: the ESP32
-// and ESP32-C6 number the core (`Cpu0*`), the ESP32-S3 does not (`Cpu*`, one
-// value shared by both cores) and has a CPU software reset of its own.
+// The CPU-level reset variants are named differently on each chip: the ESP32,
+// ESP32-C3 and ESP32-C6 number the core (`Cpu0*`), while the ESP32-S3 does not
+// (`Cpu*`, one value shared by both cores) and has a CPU software reset of its own.
 
 #[cfg(feature = "esp32")]
 fn cpu_reset(reason: SocResetReason) -> Option<ChipReset> {
@@ -120,7 +120,7 @@ fn cpu_reset(reason: SocResetReason) -> Option<ChipReset> {
     }
 }
 
-#[cfg(feature = "esp32c6")]
+#[cfg(any(feature = "esp32c3", feature = "esp32c6"))]
 fn cpu_reset(reason: SocResetReason) -> Option<ChipReset> {
     match reason {
         SocResetReason::Cpu0Mwdt0

@@ -12,6 +12,13 @@ rustflags = [
   "-Z", "stack-protector=all",
 ]
 
+[target.riscv32imc-unknown-none-elf]
+runner = "espflash flash --monitor --chip esp32c3"
+rustflags = [
+  "-C", "force-frame-pointers",
+  "-Z", "stack-protector=all",
+]
+
 [target.riscv32imac-unknown-none-elf]
 runner = "espflash flash --monitor --chip esp32c6"
 rustflags = [
@@ -20,6 +27,11 @@ rustflags = [
 ]
 
 [alias]
+# ESP32-C3 builds, run from the workspace root: `cargo c3-build --release -p <crate>`.
+c3-build = "build --config .cargo/esp32c3.toml"
+c3-run = "run --config .cargo/esp32c3.toml"
+c3-clippy = "clippy --config .cargo/esp32c3.toml"
+
 # ESP32-C6 builds, run from the workspace root: `cargo c6-build --release -p <crate>`.
 c6-build = "build --config .cargo/esp32c6.toml"
 c6-run = "run --config .cargo/esp32c6.toml"

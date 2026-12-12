@@ -7,6 +7,7 @@ pub const APP_DESC_MAGIC_WORD: u32 = 0xABCD_5432;
 pub const CHIP_ID_OFFSET: usize = 12;
 /// `chip_id` values of `esp_image_header_t` (esp_app_format.h).
 pub const CHIP_ID_ESP32: u16 = 0;
+pub const CHIP_ID_ESP32C3: u16 = 5;
 pub const CHIP_ID_ESP32C6: u16 = 13;
 pub const CHIP_ID_ESP32S3: u16 = 9;
 /// Bytes needed before [`validate_prefix`] can run.
@@ -137,6 +138,19 @@ mod tests {
         );
         // An ESP32 image has chip_id 0.
         assert_eq!(check_chip(&valid_prefix(), CHIP_ID_ESP32), Ok(()));
+
+        // An ESP32-C3 image has chip_id 5.
+        let mut c3_prefix = valid_prefix();
+        c3_prefix[CHIP_ID_OFFSET] = 5;
+        assert_eq!(chip_id(&c3_prefix), Ok(CHIP_ID_ESP32C3));
+        assert_eq!(check_chip(&c3_prefix, CHIP_ID_ESP32C3), Ok(()));
+        assert_eq!(
+            check_chip(&c3_prefix, CHIP_ID_ESP32C6),
+            Err(ImagePrefixError::WrongChip {
+                image: CHIP_ID_ESP32C3,
+                expected: CHIP_ID_ESP32C6
+            })
+        );
     }
 
     #[test]

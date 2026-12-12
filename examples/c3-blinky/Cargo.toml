@@ -1,0 +1,26 @@
+[package]
+name = "c3-blinky"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "c3-blinky"
+path = "src/main.rs"
+test = false
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+embassy-executor.workspace = true
+embassy-time.workspace = true
+esp-hal.workspace = true
+esp-rtos.workspace = true
+log.workspace = true
+ull-esp-board-c3-supermini = { path = "../../boards/esp32c3-supermini" }
+ull-esp-platform = { path = "../../crates/ull-esp-platform" }

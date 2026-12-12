@@ -1,0 +1,12 @@
+{
+  "meta": {"description": "One LED on GPIO0.", "firmware": ["esp-hal-blinky", "esp-hal-timer_irq", "arduino-serialhello"]},
+  "parts": [
+    {"id": "r1", "kind": "resistor", "pins": ["a8", "a12"], "params": {"ohms": 330}},
+    {"id": "d1", "kind": "led", "pins": ["b12", "b13"], "params": {"color": "red"}}
+  ],
+  "wires": [
+    {"id": "w1", "a": "a2", "b": "T-2", "color": "black", "style": "flat"},
+    {"id": "w2", "a": "a13", "b": "T-13", "color": "black", "style": "flat"}
+  ],
+  "gpio": {"GPIO0": "high"}
+}
