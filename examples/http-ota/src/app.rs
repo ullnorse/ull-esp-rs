@@ -25,7 +25,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     board.watchdog.start(spawner, &WATCHED)?;
 
     let mut flash = board.flash.into_storage()?;
-    let (settings, _) = settings::load(&mut flash, settings::built_in());
+    let (settings, _) = settings::load(&mut flash, ull_esp_platform::built_in_settings!());
     let wifi_config = WifiConfig::new(settings.wifi_ssid.as_str(), settings.wifi_password.as_str());
     let wifi = board.wifi.into_station(spawner, &wifi_config)?;
     fleet::start(
@@ -33,6 +33,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
         wifi.stack(),
         flash,
         settings.server_url.as_str(),
+        ull_esp_platform::built_in_update_key!(),
         &ESP_APP_DESC,
         &METRICS,
     )?;

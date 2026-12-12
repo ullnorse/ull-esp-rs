@@ -41,6 +41,43 @@ macro_rules! firmware_app_desc {
     };
 }
 
+/// Builds [`settings::Settings`] from the caller's compile-time `WIFI_SSID`,
+/// `WIFI_PASSWORD` and `FLEET_BASE_URL` environment variables (exported by the
+/// application's `build.rs`). Empty when unset or invalid.
+#[macro_export]
+macro_rules! built_in_settings {
+    () => {
+        $crate::settings::from_env(
+            ::core::option_env!("WIFI_SSID"),
+            ::core::option_env!("WIFI_PASSWORD"),
+            ::core::option_env!("FLEET_BASE_URL"),
+        )
+    };
+}
+
+/// Decodes the caller's compile-time `OTA_PUBLIC_KEY` environment variable
+/// (64 hex digits) into `Option<[u8; ota::PUBLIC_KEY_LEN]>`. A non-empty
+/// malformed key fails the build.
+#[macro_export]
+macro_rules! built_in_update_key {
+    () => {
+        const {
+            match ::core::option_env!("OTA_PUBLIC_KEY") {
+                ::core::option::Option::None => ::core::option::Option::None,
+                ::core::option::Option::Some(key) => {
+                    if key.is_empty() {
+                        ::core::option::Option::None
+                    } else {
+                        ::core::option::Option::Some($crate::hex::decode_const::<
+                            { $crate::ota::PUBLIC_KEY_LEN },
+                        >(key))
+                    }
+                }
+            }
+        }
+    };
+}
+
 /// Compile-time decimal parse for [`firmware_app_desc!`].
 #[doc(hidden)]
 pub const fn parse_u32(value: &str) -> u32 {

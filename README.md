@@ -151,12 +151,21 @@ ull_esp_platform::firmware_app_desc!(); // version and secure_version per build
 
 static METRICS: FleetMetrics = FleetMetrics::new();
 
-fleet::start(spawner, stack, flash, settings.server_url.as_str(), &ESP_APP_DESC, &METRICS)?;
+fleet::start(
+    spawner,
+    stack,
+    flash,
+    settings.server_url.as_str(),
+    ull_esp_platform::built_in_update_key!(),
+    &ESP_APP_DESC,
+    &METRICS,
+)?;
 METRICS.set("temperature_c", 21.5);
 ```
 
-The update key is `OTA_PUBLIC_KEY` from the shared configuration below. For
-another key or your own task, build a `fleet::Agent` and call `run` on it.
+`built_in_update_key!()` reads `OTA_PUBLIC_KEY` exported by the app's
+`build.rs` (see Shared configuration below). For another key or your own task,
+build a `fleet::Agent` and call `run` on it.
 
 `firmware_app_desc!` needs `export_firmware_identity()` from
 `examples/build_support.rs` in the crate's `build.rs`.
@@ -165,10 +174,12 @@ another key or your own task, build a `fleet::Agent` and call `run` on it.
 
 The Wi-Fi network, fleet server and update key live in one file for every
 project: `~/.config/ull-esp/device.env` (template: `device.env.example`; another
-path with `ULL_ESP_CONFIG`). `ull-esp-platform`'s `build.rs` bakes them in, so a
-change needs a rebuild; a variable set in the environment wins for one build.
-`settings::built_in()` returns the Wi-Fi and server values, and settings saved
-on a board win over them.
+path with `ULL_ESP_CONFIG`). Apps that use them call `export_device_env()` from
+`examples/build_support.rs` in their own `build.rs` (`ull-esp-platform` itself
+has no host config dependency); a variable set in the environment wins for one
+build. `ull_esp_platform::built_in_settings!()` and
+`ull_esp_platform::built_in_update_key!()` read the values at the app site, and
+settings saved on a board win over them.
 
 ## A new app
 

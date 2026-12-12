@@ -30,7 +30,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
 
     // Settings saved on the board, or setup mode from a phone when there are none.
     let mut flash = board.flash.into_storage()?;
-    let (settings, source) = settings::load(&mut flash, settings::built_in());
+    let (settings, source) = settings::load(&mut flash, ull_esp_platform::built_in_settings!());
     if let Some(reason) = setup::reason(source) {
         log::info!("setup mode: {reason}");
         match board
@@ -50,6 +50,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
         wifi.stack(),
         flash,
         settings.server_url.as_str(),
+        ull_esp_platform::built_in_update_key!(),
         &ESP_APP_DESC,
         &METRICS,
     )?;

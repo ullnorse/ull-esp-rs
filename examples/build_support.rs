@@ -122,6 +122,64 @@ fn export_firmware_identity() {
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
 }
 
+/// Exports the shared device defaults (`WIFI_SSID`, `WIFI_PASSWORD`,
+/// `FLEET_BASE_URL`, `OTA_PUBLIC_KEY`) for `ull_esp_platform::built_in_settings!`
+/// and `ull_esp_platform::built_in_update_key!`, reading `~/.config/ull-esp/device.env`
+/// (or the path in `ULL_ESP_CONFIG`). Any variable already set in the process
+/// environment wins over the file.
+#[allow(dead_code)]
+fn export_device_env() {
+    const KEYS: [&str; 4] = [
+        "WIFI_SSID",
+        "WIFI_PASSWORD",
+        "FLEET_BASE_URL",
+        "OTA_PUBLIC_KEY",
+    ];
+
+    println!("cargo:rerun-if-env-changed=ULL_ESP_CONFIG");
+    for key in KEYS {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+
+    let path = match std::env::var_os("ULL_ESP_CONFIG") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => match std::env::var_os("HOME") {
+            Some(home) => std::path::PathBuf::from(home).join(".config/ull-esp/device.env"),
+            None => return,
+        },
+    };
+    println!("cargo:rerun-if-changed={}", path.display());
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        println!(
+            "cargo:warning={} not found: no built-in Wi-Fi, fleet server or update key",
+            path.display()
+        );
+        return;
+    };
+
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if !KEYS.contains(&key) || std::env::var_os(key).is_some() {
+            continue;
+        }
+        let mut value = value.trim();
+        if value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"'))
+                || (value.starts_with('\'') && value.ends_with('\'')))
+        {
+            value = &value[1..value.len() - 1];
+        }
+        println!("cargo:rustc-env={key}={value}");
+    }
+}
+
 /// `("Nov 23 2026", "03:04:05")` for a Unix time (UTC).
 #[allow(dead_code)]
 fn utc_date_time(epoch: u64) -> (String, String) {

@@ -3,13 +3,21 @@
 //!
 //! ```ignore
 //! static METRICS: FleetMetrics = FleetMetrics::new();
-//! fleet::start(spawner, stack, flash, settings.server_url.as_str(), &ESP_APP_DESC, &METRICS)?;
+//! fleet::start(
+//!     spawner,
+//!     stack,
+//!     flash,
+//!     settings.server_url.as_str(),
+//!     ull_esp_platform::built_in_update_key!(),
+//!     &ESP_APP_DESC,
+//!     &METRICS,
+//! )?;
 //! // Elsewhere:
 //! METRICS.set("temperature_c", 21.5);
 //! ```
 //!
-//! The update key comes from `OTA_PUBLIC_KEY` in `~/.config/ull-esp/device.env`
-//! at build time. For another key or a custom task, build an [`Agent`] and call
+//! Pass the update key from [`crate::built_in_update_key!`] (or an explicit
+//! Ed25519 public key). For a custom task, build an [`Agent`] and call
 //! [`Agent::run`] yourself.
 
 use core::cell::RefCell;
@@ -28,6 +36,7 @@ use heapless::{String, Vec};
 use thiserror::Error;
 use ull_esp_core::fleet::{Checkin, CheckinReply, parse_reply};
 
+pub use crate::built_in_update_key;
 pub use ull_esp_core::fleet::{DeviceId, MAX_METRICS};
 
 use crate::error::EspError;
@@ -60,25 +69,18 @@ const CHECKIN_BUDGET: Duration = Duration::from_secs(120);
 /// How often the agent beats while it waits for the network.
 const NETWORK_WAIT_STEP: Duration = Duration::from_secs(30);
 
-/// The update key built in from `OTA_PUBLIC_KEY` (see `build.rs`). A
-/// malformed key fails the build.
-pub const BUILT_IN_UPDATE_KEY: Option<[u8; PUBLIC_KEY_LEN]> = match option_env!("OTA_PUBLIC_KEY") {
-    Some(key) => Some(hex::decode_const(key)),
-    None => None,
-};
-
 /// Metrics sized for one check-in.
 pub type FleetMetrics = Metrics<MAX_METRICS>;
 
 /// Starts the fleet agent in its own task: check-ins with `metrics`, signed
-/// updates, and health confirmation. Without a server URL or a built-in
-/// update key it logs a warning and starts nothing. Watch [`PULSE`] with the
-/// watchdog.
+/// updates, and health confirmation. Without a server URL or an `update_key`
+/// it logs a warning and starts nothing. Watch [`PULSE`] with the watchdog.
 pub fn start(
     spawner: Spawner,
     stack: Stack<'static>,
     flash: FlashStorageDevice,
     server_url: &'static str,
+    update_key: Option<[u8; PUBLIC_KEY_LEN]>,
     firmware: &'static EspAppDesc,
     metrics: &'static FleetMetrics,
 ) -> Result<(), EspError> {
@@ -86,8 +88,8 @@ pub fn start(
         log::warn!("no fleet server set; running without updates");
         return Ok(());
     };
-    let Some(key) = BUILT_IN_UPDATE_KEY else {
-        log::warn!("no update key built in (OTA_PUBLIC_KEY); running without updates");
+    let Some(key) = update_key else {
+        log::warn!("no update key configured (OTA_PUBLIC_KEY); running without updates");
         return Ok(());
     };
     let agent = Agent::new(config, Firmware::from_app_desc(firmware), key, flash);
