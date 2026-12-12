@@ -6,9 +6,25 @@ For the current design direction, see [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 This repository sits between app code and device drivers:
 
-- `ull-drivers-rs` owns reusable chip and module drivers
-- `ull-esp-rs` owns ESP32 runtime, Wi-Fi, board, flash, and OTA setup
+- `ull-drivers-rs` owns reusable chip and module drivers (from crates.io `0.1`)
+- `ull-esp-rs` owns ESP32 runtime, Wi-Fi, board, flash, and OTA setup (all 6 crates live on crates.io at `0.1.0`, zero sibling-path dependencies)
 - app repositories own task topology and product logic
+
+## The `ull` Stack
+
+```text
+write once ──► cargo sim (jumperwire.dev) ──► jumperwire test ──► cargo run (espflash) ──► ull-fleet-rs
+```
+
+| Layer | Project | Role |
+|---|---|---|
+| Drivers | [`ull-drivers-rs`](https://github.com/ullnorse/ull-drivers-rs) | 9 `no_std` `embedded-hal-async` 1.0 sensor & display crates on crates.io (`0.1`) |
+| Signal DSP | [`ull-dsp-rs`](https://github.com/ullnorse/ull-dsp-rs) | Pure `no_std` signal processing (zero HAL or driver dependencies) |
+| ESP32 platform & BSPs | **`ull-esp-rs`** (this repo) | `ull-esp-core`, `ull-esp-platform`, and board crates (`c3-supermini`, `s3-devkitc`, `pocket`, `devkit-v1`) on crates.io (`0.1`); `cargo {c3,c6,s3}-sim` and `cargo {c3,c6,s3}-run` run the same ELF |
+| Hardware & app logic | [`ull-pocket`](https://github.com/ullnorse/ull-pocket) | Open-hardware ESP32-C6 pocket environment meter (KiCad + `pocket-logic`/`pocket-ui`) |
+| Fleet & OTA | [`ull-fleet-rs`](https://github.com/ullnorse/ull-fleet-rs) | Self-hosted fleet telemetry + Ed25519-signed OTA server & Leptos UI |
+| Serial tool | [`rustcom`](https://github.com/ullnorse/rustcom) | Cross-platform graphical serial terminal |
+| Simulator | [`jumperwire.dev`](https://jumperwire.dev) | Browser & CLI ESP32-C3/C6/S3 + analog circuit simulator (`cargo sim` & `jumperwire test`) |
 
 ## Goals
 
@@ -51,12 +67,16 @@ ull-esp-rs/
 
 ## Workspace Packages
 
-- `ull-esp-core`: hardware-free logic (otadata rules, image header and app descriptor checks, OTA signature verification, HTTP response parsing, the fleet check-in protocol, restart notes). Builds and tests on the host.
-- `ull-esp-platform`: reusable runtime, Wi-Fi, flash, OTA, fleet agent, restart reasons, watchdog, and peripheral helpers for ESP32 / C3 / C6 / S3 projects using Embassy.
-- `ull-esp-board-devkit-v1`: ESP32 DevKit V1 board mapping and convenience helpers built on `ull-esp-platform`.
-- `ull-esp-board-c3-supermini`: ESP32-C3 SuperMini board mapping (`GPIO0..=10`, `GPIO20`, `GPIO21`, BOOT button on `GPIO9`, active-low status LED on `GPIO8`, default I2C0 and FSPI SPI2) matching `jumperwire`'s `c3-supermini` layout.
-- `ull-esp-board-s3-devkitc`: ESP32-S3-DevKitC-1 clone pin map, BOOT button, RGB LED pin, default I2C bus on GPIO8/9, default SPI2 bus on GPIO10-13, and the pins to avoid. Also has Wi-Fi, setup mode and the BOOT-button setup watch like the DevKit V1 board. Runs the `max30101-raw`, `round-clock`, and `s3-fleet-node` examples.
-- `ull-esp-board-pocket`: ull-pocket (ESP32-C6) pin map, buttons, user LED, charger control, e-paper bus and the board's firmware rules. Not run on hardware yet.
+All six library and board crates are published on crates.io at `0.1.0`:
+
+| Crate | Role | crates.io |
+|---|---|---|
+| `ull-esp-core` | Hardware-free logic (otadata rules, image header and app descriptor checks, OTA signature verification, HTTP response parsing, fleet check-in protocol, restart notes). Builds and tests on the host. | [![Crates.io](https://img.shields.io/crates/v/ull-esp-core.svg)](https://crates.io/crates/ull-esp-core) |
+| `ull-esp-platform` | Reusable runtime, Wi-Fi, flash, OTA, fleet agent, restart reasons, watchdog, and peripheral helpers for ESP32 / C3 / C6 / S3 projects using Embassy. | [![Crates.io](https://img.shields.io/crates/v/ull-esp-platform.svg)](https://crates.io/crates/ull-esp-platform) |
+| `ull-esp-board-devkit-v1` | ESP32 DevKit V1 board mapping and convenience helpers built on `ull-esp-platform`. | [![Crates.io](https://img.shields.io/crates/v/ull-esp-board-devkit-v1.svg)](https://crates.io/crates/ull-esp-board-devkit-v1) |
+| `ull-esp-board-c3-supermini` | ESP32-C3 SuperMini board mapping (`GPIO0..=10`, `GPIO20`, `GPIO21`, BOOT on `GPIO9`, active-low LED on `GPIO8`, default I2C0 and FSPI SPI2) matching `jumperwire`'s `c3-supermini` layout. | [![Crates.io](https://img.shields.io/crates/v/ull-esp-board-c3-supermini.svg)](https://crates.io/crates/ull-esp-board-c3-supermini) |
+| `ull-esp-board-s3-devkitc` | ESP32-S3-DevKitC-1 clone pin map, BOOT button, RGB LED, default I2C0 (`GPIO8`/`9`), default SPI2 (`GPIO10..=13`), Wi-Fi and setup mode. Runs `max30101-raw`, `round-clock`, and `s3-fleet-node`. | [![Crates.io](https://img.shields.io/crates/v/ull-esp-board-s3-devkitc.svg)](https://crates.io/crates/ull-esp-board-s3-devkitc) |
+| `ull-esp-board-pocket` | `ull-pocket` (ESP32-C6) pin map, buttons, user LED, charger control, e-paper bus, and board firmware rules. | [![Crates.io](https://img.shields.io/crates/v/ull-esp-board-pocket.svg)](https://crates.io/crates/ull-esp-board-pocket) |
 
 ## Chips & Simulator
 
@@ -75,7 +95,14 @@ cargo s3-build --release -p round-clock     # ESP32-S3
 
 For interactive simulation in [`jumperwire`](https://jumperwire.dev), use the
 `c3-sim`, `c6-sim`, and `s3-sim` aliases (`runner = "jumperwire run --open"`),
-or run the headless circuit + firmware test suites with `jumperwire test`:
+and flash real silicon with `c3-run`, `c6-run`, and `s3-run` (`espflash`) using
+the exact same ELF. You can also run the headless circuit + firmware test suites
+with `jumperwire test`:
+
+Live browser demos:
+- **ESP32-C6 `ull-pocket`** (e-paper, SHT40, BMP580, MAX17048, LIS2DW12) — [Try it in jumperwire.dev](https://jumperwire.dev/app#l=eyJicmVhZGJvYXJkcyI6W3siaWQiOjEsInR5cGUiOiJmdWxsIn1dLCJib2FyZCI6eyJjb2wiOjEsImNoaXAiOiJjNiJ9LCJwYXJ0cyI6W3siaWQiOiJlcGQxIiwia2luZCI6ImVwYXBlcl9zc2QxNjgxIiwicGlucyI6WyJqMzIiLCJqMzkiXSwicGFyYW1zIjp7fX0seyJpZCI6InUxIiwia2luZCI6InNodDQwIiwicGlucyI6WyJhNDgiLCJhNDUiXSwicGFyYW1zIjp7ImNlbHNpdXMiOjIyLjUsImFkZHJlc3MiOjY4LCJodW1pZGl0eSI6NDUuMH19LHsiaWQiOiJ1MiIsImtpbmQiOiJibXA1ODAiLCJwaW5zIjpbImE1MiIsImE0OSJdLCJwYXJhbXMiOnsiY2Vsc2l1cyI6MjIuNSwiYWRkcmVzcyI6NzAsImhwYSI6MTAxMy4wfX0seyJpZCI6InUzIiwia2luZCI6Im1heDE3MDQ4IiwicGlucyI6WyJhNTYiLCJhNTMiXSwicGFyYW1zIjp7ImFkZHJlc3MiOjU0LCJjZWxsX3YiOjMuODV9fSx7ImlkIjoidTQiLCJraW5kIjoibGlzMmR3MTIiLCJwaW5zIjpbImE2MCIsImE1NyJdLCJwYXJhbXMiOnsiYWRkcmVzcyI6MjV9fSx7ImlkIjoiZG4iLCJraW5kIjoiYnV0dG9uIiwicGlucyI6WyJlMTgiLCJmMjAiXSwicGFyYW1zIjp7fX0seyJpZCI6Im9rIiwia2luZCI6ImJ1dHRvbiIsInBpbnMiOlsiZTIyIiwiZjI0Il0sInBhcmFtcyI6e319LHsiaWQiOiJ1cCIsImtpbmQiOiJidXR0b24iLCJwaW5zIjpbImUyNiIsImYyOCJdLCJwYXJhbXMiOnt9fSx7ImlkIjoicjEiLCJraW5kIjoicmVzaXN0b3IiLCJwaW5zIjpbImIzMCIsImIzNCJdLCJwYXJhbXMiOnsib2htcyI6MTAwMC4wfX0seyJpZCI6InJlZCIsImtpbmQiOiJsZWQiLCJwaW5zIjpbImMzNCIsImMzNSJdLCJwYXJhbXMiOnsiY29sb3IiOiJyZWQifX0seyJpZCI6InIyIiwia2luZCI6InJlc2lzdG9yIiwicGlucyI6WyJiMzciLCJiNDEiXSwicGFyYW1zIjp7Im9obXMiOjQ3MC4wfX0seyJpZCI6ImJsdWUiLCJraW5kIjoibGVkIiwicGlucyI6WyJjNDEiLCJjNDIiXSwicGFyYW1zIjp7ImNvbG9yIjoiYmx1ZSJ9fSx7ImlkIjoicjMiLCJraW5kIjoicmVzaXN0b3IiLCJwaW5zIjpbIlQrMTgiLCJiMTgiXSwicGFyYW1zIjp7Im9obXMiOjEwMDAwLjB9fSx7ImlkIjoicjQiLCJraW5kIjoicmVzaXN0b3IiLCJwaW5zIjpbIlQrMjIiLCJiMjIiXSwicGFyYW1zIjp7Im9obXMiOjEwMDAwMC4wfX0seyJpZCI6InI1Iiwia2luZCI6InJlc2lzdG9yIiwicGlucyI6WyJUKzI3IiwiYjI2Il0sInBhcmFtcyI6eyJvaG1zIjoxMDAwMDAuMH19XSwid2lyZXMiOlt7ImlkIjoidzEiLCJhIjoiYTEiLCJiIjoiVC0zIiwiY29sb3IiOiJibGFjayIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3MiIsImEiOiJhMTUiLCJiIjoiVCsxNSIsImNvbG9yIjoicmVkIiwic3R5bGUiOiJmbGF0In0seyJpZCI6InczIiwiYSI6ImoxIiwiYiI6IkItMyIsImNvbG9yIjoiYmxhY2siLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzQiLCJhIjoiVCs2MSIsImIiOiJCKzYxIiwiY29sb3IiOiJyZWQifSx7ImlkIjoidzUiLCJhIjoiYTIwIiwiYiI6IlQtMjEiLCJjb2xvciI6ImJsYWNrIiwic3R5bGUiOiJmbGF0In0seyJpZCI6Inc2IiwiYSI6ImEyNCIsImIiOiJULTIzIiwiY29sb3IiOiJibGFjayIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3NyIsImEiOiJhMjgiLCJiIjoiVC0yOCIsImNvbG9yIjoiYmxhY2siLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzgiLCJhIjoiajUiLCJiIjoiajE4IiwiY29sb3IiOiJ3aGl0ZSIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3OSIsImEiOiJhMTAiLCJiIjoiYTIyIiwiY29sb3IiOiJ3aGl0ZSJ9LHsiaWQiOiJ3MTAiLCJhIjoiYTEzIiwiYiI6ImEyNiIsImNvbG9yIjoid2hpdGUifSx7ImlkIjoidzExIiwiYSI6ImEzMCIsImIiOiJUKzMxIiwiY29sb3IiOiJyZWQiLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzEyIiwiYSI6ImEzNyIsImIiOiJUKzM3IiwiY29sb3IiOiJyZWQiLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzEzIiwiYSI6ImE3IiwiYiI6ImEzNSIsImNvbG9yIjoib3JhbmdlIn0seyJpZCI6IncxNCIsImEiOiJhNCIsImIiOiJhNDIiLCJjb2xvciI6InB1cnBsZSJ9LHsiaWQiOiJ3MTUiLCJhIjoiajciLCJiIjoiaTMyIiwiY29sb3IiOiJncmF5In0seyJpZCI6IncxNiIsImEiOiJqOCIsImIiOiJpMzMiLCJjb2xvciI6InB1cnBsZSJ9LHsiaWQiOiJ3MTciLCJhIjoiajkiLCJiIjoiaTM0IiwiY29sb3IiOiJncmVlbiJ9LHsiaWQiOiJ3MTgiLCJhIjoiajEwIiwiYiI6ImkzNSIsImNvbG9yIjoib3JhbmdlIn0seyJpZCI6IncxOSIsImEiOiJqMTEiLCJiIjoiaTM2IiwiY29sb3IiOiJ5ZWxsb3cifSx7ImlkIjoidzIwIiwiYSI6ImoxMiIsImIiOiJpMzciLCJjb2xvciI6ImJsdWUifSx7ImlkIjoidzIxIiwiYSI6ImkzOCIsImIiOiJCLTM3IiwiY29sb3IiOiJibGFjayIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3MjIiLCJhIjoiaTM5IiwiYiI6IkIrMzkiLCJjb2xvciI6InJlZCIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3MjMiLCJhIjoiYTYiLCJiIjoiYjQ1IiwiY29sb3IiOiJibHVlIn0seyJpZCI6IncyNCIsImEiOiJhNSIsImIiOiJiNDYiLCJjb2xvciI6InllbGxvdyJ9LHsiaWQiOiJ3MjUiLCJhIjoiYzQ1IiwiYiI6ImI0OSIsImNvbG9yIjoiYmx1ZSIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3MjYiLCJhIjoiZTQ2IiwiYiI6ImQ1MCIsImNvbG9yIjoieWVsbG93Iiwic3R5bGUiOiJmbGF0In0seyJpZCI6IncyNyIsImEiOiJjNDkiLCJiIjoiYjUzIiwiY29sb3IiOiJibHVlIiwic3R5bGUiOiJmbGF0In0seyJpZCI6IncyOCIsImEiOiJlNTAiLCJiIjoiZDU0IiwiY29sb3IiOiJ5ZWxsb3ciLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzI5IiwiYSI6ImM1MyIsImIiOiJiNTciLCJjb2xvciI6ImJsdWUiLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzMwIiwiYSI6ImU1NCIsImIiOiJkNTgiLCJjb2xvciI6InllbGxvdyIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3MzEiLCJhIjoiYjQ3IiwiYiI6IlQtNDciLCJjb2xvciI6ImJsYWNrIiwic3R5bGUiOiJmbGF0In0seyJpZCI6InczMiIsImEiOiJiNDgiLCJiIjoiVCs0OCIsImNvbG9yIjoicmVkIiwic3R5bGUiOiJmbGF0In0seyJpZCI6InczMyIsImEiOiJiNTEiLCJiIjoiVC01MSIsImNvbG9yIjoiYmxhY2siLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzM0IiwiYSI6ImI1MiIsImIiOiJUKzUyIiwiY29sb3IiOiJyZWQiLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzM1IiwiYSI6ImI1NSIsImIiOiJULTU1IiwiY29sb3IiOiJibGFjayIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3MzYiLCJhIjoiYjU2IiwiYiI6IlQrNTciLCJjb2xvciI6InJlZCIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3MzciLCJhIjoiYjU5IiwiYiI6IlQtNTkiLCJjb2xvciI6ImJsYWNrIiwic3R5bGUiOiJmbGF0In0seyJpZCI6InczOCIsImEiOiJiNjAiLCJiIjoiVCs2MCIsImNvbG9yIjoicmVkIiwic3R5bGUiOiJmbGF0In1dLCJncGlvIjp7fX0&fw=c6-pocket&n=c6-ull-pocket)
+- **ESP32-S3-DevKitC-1 `round-clock`** (GC9A01 240×240 TFT) — [Try it in jumperwire.dev](https://jumperwire.dev/app#l=eyJicmVhZGJvYXJkcyI6W3siaWQiOjEsInR5cGUiOiJmdWxsIn0seyJpZCI6MiwidHlwZSI6ImZ1bGwiLCJhdCI6WzAsMTkwXX1dLCJib2FyZCI6eyJjb2wiOjQsImNoaXAiOiJzMyIsImJvYXJkIjoiczMtZGV2a2l0Yy0xIiwic3RyYWRkbGUiOnsib24iOjIsImNvbCI6NCwidG9wX3JvdyI6OCwiYm90dG9tX3JvdyI6MX19LCJwYXJ0cyI6W3siaWQiOiJ0ZnQxIiwia2luZCI6ImdjOWEwMV8yNDAiLCJwaW5zIjpbIjI6ZjQ2IiwiMjpmNDAiXSwicGFyYW1zIjp7fX1dLCJ3aXJlcyI6W3siaWQiOiJ3MSIsImEiOiJoNCIsImIiOiJULTQiLCJjb2xvciI6ImJsYWNrIiwic3R5bGUiOiJmbGF0In0seyJpZCI6IncyIiwiYSI6ImgyNCIsImIiOiJUKzI0IiwiY29sb3IiOiJyZWQiLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzMiLCJhIjoiMjplNCIsImIiOiIyOkItNCIsImNvbG9yIjoiYmxhY2siLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzQiLCJhIjoiVCs1NSIsImIiOiIyOkIrNTUiLCJjb2xvciI6InJlZCIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3NSIsImEiOiJULTU3IiwiYiI6IjI6Qi01NyIsImNvbG9yIjoiYmxhY2siLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzYiLCJhIjoiMjpCKzQ2IiwiYiI6IjI6ajQ2IiwiY29sb3IiOiJyZWQiLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzciLCJhIjoiMjpCLTQ1IiwiYiI6IjI6ajQ1IiwiY29sb3IiOiJibGFjayIsInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3OCIsImEiOiJmOCIsImIiOiIyOmo0NCIsImNvbG9yIjoieWVsbG93IiwidmlhIjpbWzEwMCw1MF0sWzMyNSw1MF0sWzMyNSwzNDVdLFs0NjAsMzQ1XV0sInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3OSIsImEiOiJmOSIsImIiOiIyOmo0MyIsImNvbG9yIjoiZ3JlZW4iLCJ2aWEiOltbMTEwLDYwXSxbMzM1LDYwXSxbMzM1LDM0MF1dLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzEwIiwiYSI6ImYxMCIsImIiOiIyOmg0MSIsImNvbG9yIjoiYmx1ZSIsInZpYSI6W1sxMjAsNzBdLFszNTUsNzBdLFszNTUsMzIwXV0sInN0eWxlIjoiZmxhdCJ9LHsiaWQiOiJ3MTEiLCJhIjoiZjIxIiwiYiI6IjI6ZzQwIiwiY29sb3IiOiJvcmFuZ2UiLCJ2aWEiOltbMjMwLDk1XSxbMzY1LDk1XSxbMzY1LDMxMF1dLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzEyIiwiYSI6ImYyMiIsImIiOiIyOmk0MiIsImNvbG9yIjoid2hpdGUiLCJ2aWEiOltbMjQwLDgwXSxbMzQ1LDgwXSxbMzQ1LDMzMF1dLCJzdHlsZSI6ImZsYXQifV0sImdwaW8iOnt9fQ&fw=s3-round_clock&n=S3%20DevKitC-1%20clock)
+- **SSD1306 OLED hello** — [Try it in jumperwire.dev](https://jumperwire.dev/app#l=eyJib2FyZCI6eyJjb2wiOjF9LCJwYXJ0cyI6W3siaWQiOiJvbGVkMSIsImtpbmQiOiJvbGVkX3NzZDEzMDYiLCJwaW5zIjpbImUyMyIsImUyNiJdLCJwYXJhbXMiOnsiYWRkcmVzcyI6NjB9fV0sIndpcmVzIjpbeyJpZCI6IncxIiwiYSI6ImEyIiwiYiI6IlQtMiIsImNvbG9yIjoiYmxhY2siLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzIiLCJhIjoiYTMiLCJiIjoiVCszIiwiY29sb3IiOiJyZWQiLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzMiLCJhIjoiYTIzIiwiYiI6IlQtMjMiLCJjb2xvciI6ImJsYWNrIiwic3R5bGUiOiJmbGF0In0seyJpZCI6Inc0IiwiYSI6ImEyNCIsImIiOiJUKzI1IiwiY29sb3IiOiJyZWQiLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzUiLCJhIjoiaTUiLCJiIjoiYjI1IiwiY29sb3IiOiJ5ZWxsb3ciLCJ2aWEiOltbMTUwLDE0MF0sWzE1MCw1MF1dLCJzdHlsZSI6ImZsYXQifSx7ImlkIjoidzYiLCJhIjoiaTQiLCJiIjoiYzI2IiwiY29sb3IiOiJibHVlIiwidmlhIjpbWzYwLDE1MF0sWzE2MCwxNTBdLFsxNjAsNjBdXSwic3R5bGUiOiJmbGF0In1dLCJncGlvIjp7fX0&fw=esp-hal-oled_hello&n=SSD1306%20OLED)
 
 ```bash
 jumperwire test examples/c3-blinky/jumperwire-test.toml
@@ -227,8 +254,9 @@ async fn main(spawner: Spawner) {
 resets the device. See `examples/sht3x-ssd1306/src/app.rs` for an app with
 settings, setup mode, Wi-Fi, updates and sensors.
 
-Published drivers (`ull-gc9a01`, `ull-ssd1306`, `ull-max30101`, `ull-sht3x`) are pulled from
-crates.io (`"0.1"`).
+All `ull-*` driver crates (`ull-bmp580`, `ull-gc9a01`, `ull-lis2dw12`, `ull-max17048`,
+`ull-max30101`, `ull-sht3x`, `ull-sht4x`, `ull-ssd1306`, `ull-ssd1681`) are pulled from
+crates.io (`"0.1"`), with zero sibling-path dependencies.
 
 ## Prerequisites
 
