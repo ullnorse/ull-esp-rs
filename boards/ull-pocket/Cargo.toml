@@ -5,9 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ull-pocket (ESP32-C6) board mapping and helpers for ull-esp-rs"
+readme = "README.md"
+description = "ull-pocket (ESP32-C6) board support package built on ull-esp-platform"
 categories = ["embedded", "hardware-support", "no-std"]
-keywords = ["esp32c6", "board", "epaper", "embedded"]
+keywords = ["esp32c6", "esp-hal", "board", "epaper", "embedded"]
+
+[package.metadata.docs.rs]
+default-target = "riscv32imac-unknown-none-elf"
+targets = ["riscv32imac-unknown-none-elf"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]
 path = "src/lib.rs"
@@ -21,5 +27,5 @@ workspace = true
 [dependencies]
 embassy-executor.workspace = true
 esp-hal.workspace = true
-ull-esp-platform = { path = "../../crates/ull-esp-platform", features = ["esp32c6"] }
+ull-esp-platform = { version = "0.1.0", path = "../../crates/ull-esp-platform", features = ["esp32c6"] }
 thiserror.workspace = true

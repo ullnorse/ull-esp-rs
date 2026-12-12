@@ -5,9 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ESP32-C3 SuperMini board mapping and helpers for ull-esp-rs"
+readme = "README.md"
+description = "ESP32-C3 SuperMini board support package built on ull-esp-platform"
 categories = ["embedded", "hardware-support", "no-std"]
-keywords = ["esp32c3", "board", "supermini", "embedded"]
+keywords = ["esp32c3", "esp-hal", "board", "supermini", "embedded"]
+
+[package.metadata.docs.rs]
+default-target = "riscv32imc-unknown-none-elf"
+targets = ["riscv32imc-unknown-none-elf"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]
 path = "src/lib.rs"
@@ -22,5 +28,5 @@ workspace = true
 embassy-executor.workspace = true
 embassy-net.workspace = true
 esp-hal.workspace = true
-ull-esp-platform = { path = "../../crates/ull-esp-platform", features = ["esp32c3"] }
+ull-esp-platform = { version = "0.1.0", path = "../../crates/ull-esp-platform", features = ["esp32c3"] }
 thiserror.workspace = true

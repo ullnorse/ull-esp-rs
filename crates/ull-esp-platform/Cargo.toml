@@ -5,9 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Reusable ESP32 platform mechanics for Embassy-based projects"
-categories = ["embedded", "hardware-support", "no-std"]
-keywords = ["esp32", "embassy", "wifi", "embedded"]
+readme = "README.md"
+description = "Reusable ESP32/C3/C6/S3 platform mechanics (runtime, Wi-Fi, flash, OTA, fleet, setup) for Embassy"
+categories = ["embedded", "hardware-support", "no-std", "asynchronous"]
+keywords = ["esp32", "esp-hal", "embassy", "wifi", "ota"]
+
+[package.metadata.docs.rs]
+default-target = "riscv32imac-unknown-none-elf"
+targets = ["riscv32imac-unknown-none-elf"]
+features = ["esp32c6"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]
 path = "src/lib.rs"
@@ -72,5 +79,5 @@ portable-atomic.workspace = true
 log.workspace = true
 sha2.workspace = true
 static_cell.workspace = true
-ull-esp-core = { path = "../ull-esp-core" }
+ull-esp-core = { version = "0.1.0", path = "../ull-esp-core" }
 thiserror.workspace = true

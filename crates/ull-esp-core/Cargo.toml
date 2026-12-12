@@ -5,9 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Hardware-free OTA and HTTP logic for ull-esp-rs, testable on the host"
+readme = "README.md"
+description = "Hardware-free OTA, settings, setup-portal, fleet, and HTTP logic for ull-esp-rs"
 categories = ["embedded", "no-std"]
-keywords = ["esp32", "ota", "embedded"]
+keywords = ["esp32", "ota", "embedded", "no-std"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true

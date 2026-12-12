@@ -5,9 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ESP32-S3-DevKitC-1 clone board mapping and helpers for ull-esp-rs"
+readme = "README.md"
+description = "ESP32-S3-DevKitC-1 board support package built on ull-esp-platform"
 categories = ["embedded", "hardware-support", "no-std"]
-keywords = ["esp32s3", "board", "devkit", "embedded"]
+keywords = ["esp32s3", "esp-hal", "board", "devkit", "embedded"]
+
+[package.metadata.docs.rs]
+default-target = "xtensa-esp32s3-none-elf"
+targets = []
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]
 path = "src/lib.rs"
@@ -27,5 +33,5 @@ rgb-led-gpio38 = []
 embassy-executor.workspace = true
 embassy-net.workspace = true
 esp-hal.workspace = true
-ull-esp-platform = { path = "../../crates/ull-esp-platform", features = ["esp32s3"] }
+ull-esp-platform = { version = "0.1.0", path = "../../crates/ull-esp-platform", features = ["esp32s3"] }
 thiserror.workspace = true

@@ -1,0 +1,13 @@
+[workspace]
+changelog_update = true
+git_release_enable = true
+# Embedded crates require chip-specific targets and features (including the esp
+# toolchain for Xtensa), so cargo-semver-checks and `cargo publish` verify
+# builds are disabled by default and enabled on host-buildable `ull-esp-core`.
+semver_check = false
+publish_no_verify = true
+
+[[package]]
+name = "ull-esp-core"
+semver_check = true
+publish_no_verify = false

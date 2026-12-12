@@ -27,45 +27,62 @@ ull-esp-rs/
 │   └── ull-esp-platform/
 ├── boards/
 │   ├── esp32-devkit-v1/
+│   ├── esp32c3-supermini/
 │   ├── esp32s3-devkitc-1/
 │   └── ull-pocket/
 └── examples/
     ├── blinky/
+    ├── c3-blinky/
     ├── http-ota/
     ├── max30101-raw/
+    ├── oled-demo/
     ├── ota-layout/
+    ├── pocket-hello/
     ├── round-clock/
     ├── s3-fleet-node/
     └── sht3x-ssd1306/
 ```
 
 `boards/esp32-devkit-v1` contains the Cargo package `ull-esp-board-devkit-v1`;
-`boards/esp32s3-devkitc-1` contains `ull-esp-board-s3-devkitc`.
+`boards/esp32c3-supermini` contains `ull-esp-board-c3-supermini`;
+`boards/esp32s3-devkitc-1` contains `ull-esp-board-s3-devkitc`;
+`boards/ull-pocket` contains `ull-esp-board-pocket`.
 
 ## Workspace Packages
 
 - `ull-esp-core`: hardware-free logic (otadata rules, image header and app descriptor checks, OTA signature verification, HTTP response parsing, the fleet check-in protocol, restart notes). Builds and tests on the host.
-- `ull-esp-platform`: reusable runtime, Wi-Fi, flash, OTA, fleet agent, restart reasons, watchdog, and peripheral helpers for ESP32 projects using Embassy.
+- `ull-esp-platform`: reusable runtime, Wi-Fi, flash, OTA, fleet agent, restart reasons, watchdog, and peripheral helpers for ESP32 / C3 / C6 / S3 projects using Embassy.
 - `ull-esp-board-devkit-v1`: ESP32 DevKit V1 board mapping and convenience helpers built on `ull-esp-platform`.
-- `ull-esp-board-s3-devkitc`: ESP32-S3-DevKitC-1 clone pin map, BOOT button, RGB LED pin, default I2C bus on GPIO8/9, default SPI2 bus on GPIO10-13, and the pins to avoid. Also has Wi-Fi, setup mode and the BOOT-button setup watch like the DevKit V1 board. Runs the `max30101-raw` and `s3-fleet-node` examples on hardware.
+- `ull-esp-board-c3-supermini`: ESP32-C3 SuperMini board mapping (`GPIO0..=10`, `GPIO20`, `GPIO21`, BOOT button on `GPIO9`, active-low status LED on `GPIO8`, default I2C0 and FSPI SPI2) matching `jumperwire`'s `c3-supermini` layout.
+- `ull-esp-board-s3-devkitc`: ESP32-S3-DevKitC-1 clone pin map, BOOT button, RGB LED pin, default I2C bus on GPIO8/9, default SPI2 bus on GPIO10-13, and the pins to avoid. Also has Wi-Fi, setup mode and the BOOT-button setup watch like the DevKit V1 board. Runs the `max30101-raw`, `round-clock`, and `s3-fleet-node` examples.
 - `ull-esp-board-pocket`: ull-pocket (ESP32-C6) pin map, buttons, user LED, charger control, e-paper bus and the board's firmware rules. Not run on hardware yet.
 
-## Chips
+## Chips & Simulator
 
-`ull-esp-platform` builds for the ESP32 (`esp32` feature), the ESP32-C6
-(`esp32c6`) and the ESP32-S3 (`esp32s3`); each board crate turns on its chip.
-Build one board's crates at a time. ESP32 crates use the default target;
-ESP32-C6 and ESP32-S3 crates go through the aliases in `.cargo/config.toml`,
-which add `.cargo/esp32c6.toml` (RISC-V target) or `.cargo/esp32s3.toml`
-(Xtensa S3 target), each with its chip revision setting:
+`ull-esp-platform` builds for the ESP32 (`esp32` feature), ESP32-C3 (`esp32c3`),
+ESP32-C6 (`esp32c6`) and ESP32-S3 (`esp32s3`); each board crate turns on its
+chip. Build one board's crates at a time. ESP32 crates use the default target;
+ESP32-C3, ESP32-C6 and ESP32-S3 crates go through the aliases in
+`.cargo/config.toml`:
 
 ```bash
 cargo build --release -p sht3x-ssd1306      # ESP32
+cargo c3-build --release -p c3-blinky       # ESP32-C3
 cargo c6-build --release -p pocket-hello    # ESP32-C6
-cargo s3-build --release -p max30101-raw    # ESP32-S3
+cargo s3-build --release -p round-clock     # ESP32-S3
 ```
 
-The OTA bootloader in `examples/ota-layout` is built for the ESP32 only.
+For interactive simulation in [`jumperwire`](https://jumperwire.dev), use the
+`c3-sim`, `c6-sim`, and `s3-sim` aliases (`runner = "jumperwire run --open"`),
+or run the headless circuit + firmware test suites with `jumperwire test`:
+
+```bash
+jumperwire test examples/c3-blinky/jumperwire-test.toml
+jumperwire test examples/pocket-hello/jumperwire-test.toml
+jumperwire test examples/round-clock/jumperwire-test.toml
+```
+
+The OTA bootloaders in `examples/ota-layout` are built for ESP32 and ESP32-S3.
 
 ## API Direction
 
@@ -130,14 +147,16 @@ Lower-level platform helpers remain available under module-qualified paths such 
 
 ## Examples
 
-- `examples/blinky`: smallest board smoke test for runtime startup and the status LED.
-- `examples/pocket-hello`: first power-up test for ull-pocket (ESP32-C6): buttons, user LED, USB power and wake lines.
-- `examples/max30101-raw`: raw red/IR samples of a MAX30101 (Heart rate 4 click) as CSV over the console, on the ESP32-S3-DevKitC-1.
+- `examples/blinky`: smallest ESP32 DevKit V1 smoke test for runtime startup and the status LED.
+- `examples/c3-blinky`: ESP32-C3 SuperMini blinky smoke test (`GPIO0` breadboard LED + `GPIO8` onboard status LED), with `board.json` and `jumperwire-test.toml`.
+- `examples/pocket-hello`: first power-up test for ull-pocket (ESP32-C6): buttons, user LED, USB power and wake lines, with `board.json` and `jumperwire-test.toml`.
+- `examples/oled-demo`: dual-core SSD1306 I2C scene reel on the ESP32 DevKit V1 (`ull-ssd1306`).
+- `examples/max30101-raw`: raw red/IR samples of a MAX30101 (Heart rate 4 click) as CSV over the console, on the ESP32-S3-DevKitC-1 (`ull-max30101`).
 - `examples/s3-fleet-node`: ESP32-S3 fleet node: Wi-Fi check-ins reporting uptime, signed OTA updates with bootloader rollback, BOOT-held setup mode. No sensor.
 - `examples/sht3x-ssd1306`: fleet node: SHT3x readings on an SSD1306 and reported to the ull-fleet server, with signed OTA updates.
 - `examples/http-ota`: the fleet agent alone (heartbeats and OTA), no sensors.
-- `examples/round-clock`: analog clock on a 1.28" round GC9A01 TFT over SPI, on the ESP32-S3-DevKitC-1. Draws the same frame as the jumperwire simulator's round clock.
-- `examples/ota-layout`: bootloader and partition table for the OTA examples, first-flash and update-image commands, install checks.
+- `examples/round-clock`: analog clock on a 1.28" round GC9A01 TFT over SPI (`ull-gc9a01`), on the ESP32-S3-DevKitC-1, with `board.json` and `jumperwire-test.toml`.
+- `examples/ota-layout`: bootloaders and partition table for the OTA examples, first-flash and update-image commands, install checks.
 
 ## Fleet agent
 
@@ -205,27 +224,28 @@ async fn main(spawner: Spawner) {
 resets the device. See `examples/sht3x-ssd1306/src/app.rs` for an app with
 settings, setup mode, Wi-Fi, updates and sensors.
 
-`examples/sht3x-ssd1306` also depends on a sibling `../ull-drivers-rs` checkout
-for `ull-sht3x` and `ull-ssd1306`.
+Published drivers (`ull-gc9a01`, `ull-ssd1306`, `ull-max30101`) are pulled from
+crates.io (`"0.1"`). `examples/sht3x-ssd1306` still uses a sibling
+`../ull-drivers-rs` checkout for `ull-sht3x` until `ull-sht3x` is published.
 
 ## Prerequisites
 
-- the checked-in Rust toolchain channel is `esp`
+- the checked-in Rust toolchain channel is `esp` (`rust-version = "1.100"`; source `~/export-esp.sh` for Xtensa `esp32` / `esp32s3` builds)
 - the checked-in Cargo config builds for `xtensa-esp32-none-elf` by default and enables `build-std = ["alloc", "core"]`
-- `examples/sht3x-ssd1306` needs the sibling `ull-drivers-rs` repository
-- `examples/http-ota` and `examples/sht3x-ssd1306` read `~/.config/ull-esp/device.env` (see Shared configuration)
+- `examples/sht3x-ssd1306` needs the sibling `ull-drivers-rs` repository for `ull-sht3x`
+- `examples/http-ota`, `examples/s3-fleet-node`, and `examples/sht3x-ssd1306` read `~/.config/ull-esp/device.env` when present (see Shared configuration)
 
 ## Commands
 
 ```bash
-# self-contained smoke test
-cargo check -p ull-esp-platform -p ull-esp-board-devkit-v1 -p blinky -p http-ota
-
-# full workspace check; requires sibling ull-drivers-rs and example env setup
-cargo check --workspace
-
-# host unit tests for the hardware-free logic (otadata, signatures, HTTP)
+# host unit tests for hardware-free logic (otadata, signatures, settings, HTTP, setup)
 cargo +stable test -p ull-esp-core --target x86_64-unknown-linux-gnu
+
+# build all four chip targets (source ~/export-esp.sh for Xtensa)
+cargo build --release -p blinky -p http-ota -p oled-demo -p sht3x-ssd1306
+cargo c3-build --release -p c3-blinky
+cargo c6-build --release -p pocket-hello
+cargo s3-build --release -p round-clock -p s3-fleet-node -p max30101-raw
 ```
 
 The Xtensa-only rustflags live under `[target.xtensa-esp32-none-elf]` in

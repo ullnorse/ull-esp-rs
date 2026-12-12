@@ -140,12 +140,13 @@ When deciding where code belongs, ask one question:
 
 ## Implications For This Repo
 
-1. `ull-esp-platform` is the ESP stack crate for this repo
-2. each physical board has its own BSP crate, and the chip is chosen by the board crate through `ull-esp-platform` features (`esp32`, `esp32c6`, `esp32s3`)
-3. board crates live under `boards/`: `ull-esp-board-devkit-v1` (ESP32), `ull-esp-board-pocket` (ESP32-C6) and `ull-esp-board-s3-devkitc` (ESP32-S3)
-4. board crates may compose platform defaults, while still leaving room for caller-provided configuration
-5. examples should keep product policy and task topology
-6. reusable ESP mechanics belong in `platform`, not in examples
+1. `ull-esp-platform` is the ESP stack crate for this repo (`esp-hal 1.3`, `esp-rtos 0.5`, `esp-radio 1.0-rc`, `esp-bootloader-esp-idf 0.7`)
+2. each physical board has its own BSP crate, and the chip is chosen by the board crate through `ull-esp-platform` features (`esp32`, `esp32c3`, `esp32c6`, `esp32s3`)
+3. board crates live under `boards/`: `ull-esp-board-devkit-v1` (ESP32), `ull-esp-board-c3-supermini` (ESP32-C3), `ull-esp-board-pocket` (ESP32-C6) and `ull-esp-board-s3-devkitc` (ESP32-S3)
+4. board crates may compose platform defaults, while still leaving room for caller-provided configuration and unmapped pins via `take_board!`
+5. compile-time app metadata and device defaults (`firmware_app_desc!`, `built_in_settings!`, `built_in_update_key!`) expand at the app crate call site, keeping `ull-esp-core`, `ull-esp-platform`, and `boards/*` independent of host files and publishable to crates.io via `release-plz`
+6. examples keep product policy, task topology, `build.rs` environment export, and `jumperwire` circuit/simulation tests
+7. reusable ESP mechanics belong in `platform`, not in examples
 
 ## Non-Goals
 

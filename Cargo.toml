@@ -24,10 +24,10 @@ license = "MIT"
 repository = "https://github.com/ullnorse/ull-esp-rs"
 rust-version = "1.100"
 
-# Chip features (esp32, esp32c6, esp32s3) are not set here: each board crate picks its
-# chip through `ull-esp-platform`'s features, so one workspace builds for
-# several chips. Build one board's crates at a time (`-p`), with that chip's
-# target for RISC-V chips; see README.
+# Chip features (esp32, esp32c3, esp32c6, esp32s3) are not set here: each board
+# crate picks its chip through `ull-esp-platform`'s features, so one workspace
+# builds for several chips. Build one board's crates at a time (`-p`), with that
+# chip's target alias for RISC-V and ESP32-S3 chips; see README.
 
 [workspace.dependencies]
 embassy-embedded-hal = "0.6.0"
