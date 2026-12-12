@@ -40,7 +40,8 @@ ull-esp-rs/
     ├── pocket-hello/
     ├── round-clock/
     ├── s3-fleet-node/
-    └── sht3x-ssd1306/
+    ├── sht3x-ssd1306/
+    └── ull-pocket/
 ```
 
 `boards/esp32-devkit-v1` contains the Cargo package `ull-esp-board-devkit-v1`;
@@ -68,7 +69,7 @@ ESP32-C3, ESP32-C6 and ESP32-S3 crates go through the aliases in
 ```bash
 cargo build --release -p sht3x-ssd1306      # ESP32
 cargo c3-build --release -p c3-blinky       # ESP32-C3
-cargo c6-build --release -p pocket-hello    # ESP32-C6
+cargo c6-build --release -p ull-pocket      # ESP32-C6
 cargo s3-build --release -p round-clock     # ESP32-S3
 ```
 
@@ -79,6 +80,7 @@ or run the headless circuit + firmware test suites with `jumperwire test`:
 ```bash
 jumperwire test examples/c3-blinky/jumperwire-test.toml
 jumperwire test examples/pocket-hello/jumperwire-test.toml
+jumperwire test examples/ull-pocket/jumperwire-test.toml
 jumperwire test examples/round-clock/jumperwire-test.toml
 ```
 
@@ -150,6 +152,7 @@ Lower-level platform helpers remain available under module-qualified paths such 
 - `examples/blinky`: smallest ESP32 DevKit V1 smoke test for runtime startup and the status LED.
 - `examples/c3-blinky`: ESP32-C3 SuperMini blinky smoke test (`GPIO0` breadboard LED + `GPIO8` onboard status LED), with `board.json` and `jumperwire-test.toml`.
 - `examples/pocket-hello`: first power-up test for ull-pocket (ESP32-C6): buttons, user LED, USB power and wake lines, with `board.json` and `jumperwire-test.toml`.
+- `examples/ull-pocket`: unified ull-pocket (ESP32-C6) firmware on `ull-esp-board-pocket` + `pocket-logic` + `pocket-ui`: reads SHT40, BMP580, MAX17048 and LIS2DW12 on I2C0, renders screens onto the SSD1681 1.54" e-paper (`ull-ssd1681`), handles UP/OK/DN buttons and deep sleep, with `board.json` and `jumperwire-test.toml`.
 - `examples/oled-demo`: dual-core SSD1306 I2C scene reel on the ESP32 DevKit V1 (`ull-ssd1306`).
 - `examples/max30101-raw`: raw red/IR samples of a MAX30101 (Heart rate 4 click) as CSV over the console, on the ESP32-S3-DevKitC-1 (`ull-max30101`).
 - `examples/s3-fleet-node`: ESP32-S3 fleet node: Wi-Fi check-ins reporting uptime, signed OTA updates with bootloader rollback, BOOT-held setup mode. No sensor.
@@ -242,7 +245,7 @@ cargo +stable test -p ull-esp-core --target x86_64-unknown-linux-gnu
 # build all four chip targets (source ~/export-esp.sh for Xtensa)
 cargo build --release -p blinky -p http-ota -p oled-demo -p sht3x-ssd1306
 cargo c3-build --release -p c3-blinky
-cargo c6-build --release -p pocket-hello
+cargo c6-build --release -p pocket-hello -p ull-pocket
 cargo s3-build --release -p round-clock -p s3-fleet-node -p max30101-raw
 ```
 

@@ -1,0 +1,93 @@
+# Headless circuit + firmware tests for ull-pocket (`jumperwire test examples/ull-pocket/jumperwire-test.toml`).
+
+layout = "board.json"
+firmware = "../../target/riscv32imac-unknown-none-elf/release/ull-pocket"
+duration = "4.6s"
+
+[[test]]
+name = "ull-pocket reads I2C sensors, draws pocket-ui to SSD1681 e-paper, and handles UP/DN/OK buttons"
+stimuli = [
+  { at = "2.45s", press = "up" },
+  { at = "2.90s", release = "up" },
+  { at = "3.05s", set = "u1.celsius=27.3" },
+  { at = "3.10s", press = "dn" },
+  { at = "3.55s", release = "dn" },
+  { at = "3.70s", press = "ok" },
+  { at = "4.25s", release = "ok" },
+]
+
+  [[test.expect]]
+  serial_contains = "wake cause=Reset"
+
+  [[test.expect]]
+  serial_contains = "sensors temp=22.5C rh=45% pressure=1013hPa battery=3850mV"
+
+  [[test.expect]]
+  serial_contains = "epd full view=main"
+
+  [[test.expect]]
+  serial_contains = "button Up"
+
+  [[test.expect]]
+  serial_contains = "epd partial view=info"
+
+  [[test.expect]]
+  serial_contains = "button Down"
+
+  [[test.expect]]
+  serial_contains = "button Ok"
+
+  [[test.expect]]
+  serial_contains = "sensors temp=27.3C rh=45% pressure=1013hPa battery=3850mV"
+
+  [[test.expect]]
+  serial_contains = "epd partial view=main"
+
+  [[test.expect]]
+  serial_not_contains = "PANIC"
+
+  [[test.expect]]
+  serial_not_contains = "failed"
+
+  [[test.expect]]
+  led = "red"
+  lit = true
+  at = "2.60s"
+
+  [[test.expect]]
+  led = "blue"
+  lit = false
+  at = "2.60s"
+
+  [[test.expect]]
+  led = "red"
+  lit = true
+  at = "3.25s"
+
+  [[test.expect]]
+  led = "blue"
+  lit = true
+  at = "3.25s"
+
+  [[test.expect]]
+  led = "red"
+  lit = false
+  at = "3.85s"
+
+  [[test.expect]]
+  led = "blue"
+  lit = true
+  at = "3.85s"
+
+  [[test.expect]]
+  led = "red"
+  lit = false
+  at = "4.50s"
+
+  [[test.expect]]
+  led = "blue"
+  lit = false
+  at = "4.50s"
+
+  [[test.expect]]
+  no_warnings = true

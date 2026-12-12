@@ -15,7 +15,8 @@ members = [
     "examples/max30101-raw",
     "examples/s3-fleet-node",
     "examples/oled-demo",
-    "examples/round-clock"
+    "examples/round-clock",
+    "examples/ull-pocket"
 ]
 
 [workspace.package]

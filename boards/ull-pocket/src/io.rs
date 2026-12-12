@@ -57,6 +57,11 @@ impl Charger {
     pub fn resume(&mut self) {
         self.chg_dis.set_low();
     }
+
+    /// Latches or releases `CHG_DIS` across deep sleep.
+    pub fn set_pad_hold(&mut self, enable: bool) {
+        self.chg_dis.set_pad_hold(enable);
+    }
 }
 
 /// Lines that can wake the chip from deep sleep, besides UP and OK. All are
@@ -133,24 +138,32 @@ impl WakeInputs {
 
 /// The e-paper panel's SPI controller and pins, not yet configured.
 pub struct EpdParts {
-    pub(crate) spi: esp_hal::peripherals::SPI2<'static>,
-    pub(crate) busy: EpdBusyPin,
-    pub(crate) rst: EpdRstPin,
-    pub(crate) dc: EpdDcPin,
-    pub(crate) cs: EpdCsPin,
-    pub(crate) sck: EpdSckPin,
-    pub(crate) mosi: EpdMosiPin,
+    pub spi: esp_hal::peripherals::SPI2<'static>,
+    pub busy: EpdBusyPin,
+    pub rst: EpdRstPin,
+    pub dc: EpdDcPin,
+    pub cs: EpdCsPin,
+    pub sck: EpdSckPin,
+    pub mosi: EpdMosiPin,
 }
 
 impl EpdParts {
-    /// The e-paper bus: SPI mode 0, data sampled on the rising edge
-    /// (GDEY0154D67 datasheet 7-3-1-2, p.22-23). The panel datasheet gives
-    /// no clock limit, so this runs at a conservative 4 MHz: a full 200x200
-    /// frame (5000 bytes) takes about 10 ms, nothing next to a refresh.
-    pub fn into_async(self) -> Result<Epd, BoardError> {
-        let config = Config::default()
+    /// Default e-paper bus configuration: SPI mode 0, data sampled on the
+    /// rising edge (GDEY0154D67 datasheet 7-3-1-2, p.22-23), 4 MHz.
+    pub fn default_config() -> Config {
+        Config::default()
             .with_frequency(Rate::from_mhz(4))
-            .with_mode(Mode::_0);
+            .with_mode(Mode::_0)
+    }
+
+    /// Configures SPI2 at [`Self::default_config`] (4 MHz, mode 0): a full
+    /// 200x200 frame (5000 bytes) takes about 10 ms, nothing next to a refresh.
+    pub fn into_async(self) -> Result<Epd, BoardError> {
+        self.into_async_with_config(Self::default_config())
+    }
+
+    /// Configures SPI2 with a caller-supplied SPI configuration.
+    pub fn into_async_with_config(self, config: Config) -> Result<Epd, BoardError> {
         let spi = Spi::new(self.spi, config)?
             .with_sck(self.sck)
             .with_mosi(self.mosi)
