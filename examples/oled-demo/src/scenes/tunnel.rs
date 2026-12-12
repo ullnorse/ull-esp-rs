@@ -3,7 +3,7 @@
 //! without recomputing anything.
 
 use crate::frame::{H, W};
-use crate::gfx::{Gray, atan2, sin, cos, sqrt};
+use crate::gfx::{Gray, atan2, cos, sin, sqrt};
 
 const TW: usize = W + 32;
 const TH: usize = H + 16;
@@ -44,7 +44,13 @@ pub fn draw(scratch: &[u8], gray: &mut Gray, t: f32) {
             let v = (dist[i] as i32 + forward) & 255;
             // 8 sectors x 8 rings, with a thin bright seam on every ring.
             let checker = ((u >> 5) ^ (v >> 5)) & 1;
-            let tex = if v & 31 < 3 { 255 } else if checker == 1 { 200 } else { 30 };
+            let tex = if v & 31 < 3 {
+                255
+            } else if checker == 1 {
+                200
+            } else {
+                30
+            };
             gray[y * W + x] = (tex * shade[i] as i32 >> 8) as u8;
         }
     }

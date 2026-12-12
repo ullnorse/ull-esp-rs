@@ -60,7 +60,7 @@ pub struct BoardParts {
 /// ```ignore
 /// let peripherals = esp_hal::init(Board::default_config());
 /// ull_esp_platform::runtime::init_default_heap();
-/// ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+/// ull_esp_platform::runtime::start(peripherals.TIMG0);
 /// let board = ull_esp_board_devkit_v1::take_board!(peripherals);
 /// let adc = peripherals.ADC1; // not mapped by the board, still yours
 /// ```
@@ -93,7 +93,7 @@ macro_rules! take_board {
 ///
 /// ```ignore
 /// let board = Board::init();
-/// let mut storage = board.flash.into_storage();
+/// let mut storage = board.flash.into_storage()?;
 /// let wifi = board.wifi.into_station(spawner, &config)?;
 /// ```
 pub struct Board {
@@ -122,7 +122,7 @@ impl Board {
     pub fn init() -> Self {
         let peripherals = esp_hal::init(Self::default_config());
         ull_esp_platform::runtime::init_default_heap();
-        ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+        ull_esp_platform::runtime::start(peripherals.TIMG0);
         take_board!(peripherals)
     }
 

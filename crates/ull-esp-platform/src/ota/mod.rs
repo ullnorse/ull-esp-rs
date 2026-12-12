@@ -58,14 +58,8 @@ pub enum OtaError {
     NotEnoughOtaSlots,
     #[error(transparent)]
     Bootloader(#[from] esp_bootloader_esp_idf::partitions::Error),
-    #[error("flash error: {0:?}")]
-    Flash(esp_storage::FlashStorageError),
-}
-
-impl From<esp_storage::FlashStorageError> for OtaError {
-    fn from(value: esp_storage::FlashStorageError) -> Self {
-        Self::Flash(value)
-    }
+    #[error("flash error: {0}")]
+    Flash(#[from] esp_hal::flash::Error),
 }
 
 impl From<ImagePrefixError> for OtaError {

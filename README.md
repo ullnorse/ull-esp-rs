@@ -92,7 +92,7 @@ runtime; use `take_board!` when the app needs others:
 ```rust
 let peripherals = esp_hal::init(Board::default_config());
 ull_esp_platform::runtime::init_default_heap();
-ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+ull_esp_platform::runtime::start(peripherals.TIMG0);
 let board = ull_esp_board_devkit_v1::take_board!(peripherals); // `Board::init()` does all of this
 let adc = peripherals.ADC1; // not mapped by the board, still usable
 

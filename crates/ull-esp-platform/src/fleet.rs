@@ -538,5 +538,6 @@ fn state_name(state: OtaImageState) -> &'static str {
         OtaImageState::Invalid => "invalid",
         OtaImageState::Aborted => "aborted",
         OtaImageState::Undefined => "undefined",
+        _ => "unknown",
     }
 }

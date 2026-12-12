@@ -17,6 +17,9 @@ bench = false
 # Test image for the OTA rollback check: panics right after boot.
 panic-at-boot = []
 
+[lints]
+workspace = true
+
 [dependencies]
 embassy-executor.workspace = true
 embassy-time.workspace = true

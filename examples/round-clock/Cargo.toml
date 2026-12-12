@@ -13,6 +13,9 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[lints]
+workspace = true
+
 [dependencies]
 embassy-embedded-hal.workspace = true
 embassy-executor.workspace = true

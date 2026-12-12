@@ -26,6 +26,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_io_async::Write as _;
+use esp_bootloader_esp_idf::partitions::FlashStorage;
 use esp_hal::gpio::Input;
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::ap::AccessPointConfig;
@@ -33,7 +34,6 @@ use esp_radio::wifi::scan::{ScanConfig, ScanTypeConfig};
 use esp_radio::wifi::{
     AuthenticationMethod, Config as WifiConfiguration, Interface, Ssid, WifiController,
 };
-use esp_storage::FlashStorage;
 use heapless::Vec;
 use static_cell::StaticCell;
 use ull_esp_core::fleet::DeviceId;

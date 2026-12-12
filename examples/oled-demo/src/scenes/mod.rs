@@ -99,7 +99,11 @@ impl Scenes {
     }
 
     pub fn draw(&mut self, scene: Scene, gray: &mut Gray, t: f32, frame: u32) {
-        let dt = if self.last_t < 0.0 { 0.0 } else { (t - self.last_t).clamp(0.0, 0.1) };
+        let dt = if self.last_t < 0.0 {
+            0.0
+        } else {
+            (t - self.last_t).clamp(0.0, 0.1)
+        };
         self.last_t = t;
         match scene {
             Scene::Plasma => plasma::draw(&self.scratch, &self.sin, gray, t),

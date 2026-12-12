@@ -15,7 +15,11 @@ pub struct Star {
 }
 
 impl Star {
-    pub const ZERO: Star = Star { x: 0.0, y: 0.0, z: 0.0 };
+    pub const ZERO: Star = Star {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
 }
 
 fn spawn(rng: &mut Rng, z: f32) -> Star {

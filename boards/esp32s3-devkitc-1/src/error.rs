@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum BoardError {
+    #[error("flash init failed: {0}")]
+    Flash(#[from] esp_hal::flash::ConfigError),
     #[error("i2c init failed")]
     I2c(#[from] esp_hal::i2c::master::ConfigError),
     #[error("spi init failed: {0}")]

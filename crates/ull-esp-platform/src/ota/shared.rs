@@ -2,13 +2,12 @@
 //! and are tested on the host; this module only reads and writes the entries.
 
 use esp_bootloader_esp_idf::partitions::{
-    AppPartitionSubType, DataPartitionSubType, PARTITION_TABLE_MAX_LEN, PartitionEntry,
-    PartitionTable, PartitionType, read_partition_table,
+    AppPartitionSubType, DataPartitionSubType, FlashStorage, PARTITION_TABLE_MAX_LEN,
+    PartitionEntry, PartitionTable, PartitionType, read_partition_table,
 };
-use esp_storage::FlashStorage;
 use ull_esp_core::otadata::{self, EntryWrite, SLOT_LEN, SelectEntry};
 
-use super::OtaError;
+use super::{FLASH_SECTOR_SIZE, OtaError};
 
 /// What the partition table and otadata say about the OTA layout.
 pub(super) struct OtaLayout {
@@ -83,7 +82,7 @@ pub(super) fn read_entries(
     pt: &PartitionTable<'_>,
 ) -> Result<[SelectEntry; 2], OtaError> {
     let otadata = find_otadata(pt)?;
-    let mut region = otadata.as_flash_region(flash);
+    let mut region = otadata.as_flash_region(flash)?;
     let mut read = |offset| -> Result<SelectEntry, OtaError> {
         let mut bytes = [0u8; SLOT_LEN];
         region.read(offset, &mut bytes)?;
@@ -95,18 +94,18 @@ pub(super) fn read_entries(
     ])
 }
 
-/// Writes one select entry. `FlashRegion::write` does a read-modify-write of
-/// the sector, so the 4 KiB sector holding the entry is rewritten as a whole
-/// and the other sector (the other entry) is never touched.
+/// Writes one select entry by erasing its 4 KiB sector and programming the
+/// 32-byte record. The other sector (the other entry) is never touched.
 pub(super) fn write_entry(
     flash: &mut FlashStorage<'_>,
     pt: &PartitionTable<'_>,
     write: EntryWrite,
 ) -> Result<(), OtaError> {
     let otadata = find_otadata(pt)?;
-    otadata
-        .as_flash_region(flash)
-        .write(write.offset(), &write.entry.encode())?;
+    let offset = write.offset();
+    let mut region = otadata.as_flash_region(flash)?;
+    region.erase(offset, offset + FLASH_SECTOR_SIZE)?;
+    region.write(offset, &write.entry.encode())?;
     Ok(())
 }
 

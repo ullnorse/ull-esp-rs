@@ -136,7 +136,7 @@ impl Board {
     pub fn init() -> Self {
         let peripherals = esp_hal::init(Self::default_config());
         ull_esp_platform::runtime::init_default_heap();
-        ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+        ull_esp_platform::runtime::start(peripherals.TIMG0);
         take_board!(peripherals)
     }
 

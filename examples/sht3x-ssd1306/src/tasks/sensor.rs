@@ -21,10 +21,7 @@ pub async fn sensor_task(
     }
 
     loop {
-        match sensor
-            .measure_raw(&mut delay, Repeatability::High)
-            .await
-        {
+        match sensor.measure_raw(&mut delay, Repeatability::High).await {
             Ok(raw) => {
                 let fixed = raw.to_fixed_point();
                 let reading = Reading {

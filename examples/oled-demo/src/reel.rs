@@ -26,16 +26,61 @@ pub struct Shot {
 
 pub const REEL: [Shot; 9] = [
     // Letters land by ~1 s and hold, readable, until the blast at 4 s.
-    Shot { scene: Scene::Logo, seconds: 4.6, offset: 0.0, flash: false },
+    Shot {
+        scene: Scene::Logo,
+        seconds: 4.6,
+        offset: 0.0,
+        flash: false,
+    },
     // Starts near full speed, straight out of the logo's explosion.
-    Shot { scene: Scene::Warp, seconds: 3.5, offset: 1.8, flash: false },
-    Shot { scene: Scene::Tunnel, seconds: 3.0, offset: 0.0, flash: true },
-    Shot { scene: Scene::Torus, seconds: 3.5, offset: 0.5, flash: true },
-    Shot { scene: Scene::Plasma, seconds: 2.0, offset: 0.0, flash: true },
-    Shot { scene: Scene::Metaballs, seconds: 3.0, offset: 2.0, flash: true },
-    Shot { scene: Scene::Life, seconds: 3.0, offset: 0.0, flash: true },
-    Shot { scene: Scene::Morph, seconds: 3.0, offset: 0.0, flash: true },
-    Shot { scene: Scene::Fire, seconds: 4.4, offset: 0.0, flash: true },
+    Shot {
+        scene: Scene::Warp,
+        seconds: 3.5,
+        offset: 1.8,
+        flash: false,
+    },
+    Shot {
+        scene: Scene::Tunnel,
+        seconds: 3.0,
+        offset: 0.0,
+        flash: true,
+    },
+    Shot {
+        scene: Scene::Torus,
+        seconds: 3.5,
+        offset: 0.5,
+        flash: true,
+    },
+    Shot {
+        scene: Scene::Plasma,
+        seconds: 2.0,
+        offset: 0.0,
+        flash: true,
+    },
+    Shot {
+        scene: Scene::Metaballs,
+        seconds: 3.0,
+        offset: 2.0,
+        flash: true,
+    },
+    Shot {
+        scene: Scene::Life,
+        seconds: 3.0,
+        offset: 0.0,
+        flash: true,
+    },
+    Shot {
+        scene: Scene::Morph,
+        seconds: 3.0,
+        offset: 0.0,
+        flash: true,
+    },
+    Shot {
+        scene: Scene::Fire,
+        seconds: 4.4,
+        offset: 0.0,
+        flash: true,
+    },
 ];
 /// Black between loops.
 pub const GAP: f32 = 0.8;
@@ -69,8 +114,9 @@ pub fn overlay(page: &mut Page, scene: Scene, last: bool, t: f32, seconds: f32) 
         if t > 1.0 && t < logo::EXPLODE_AT {
             const SUB: &str = "esp32 + ssd1306 + rust";
             let chars = (((t - 1.0) * 60.0) as usize).min(SUB.len());
-            let _ = Text::with_alignment(&SUB[..chars], Point::new(64, 52), small, Alignment::Center)
-                .draw(&mut target);
+            let _ =
+                Text::with_alignment(&SUB[..chars], Point::new(64, 52), small, Alignment::Center)
+                    .draw(&mut target);
         }
         return;
     }
@@ -88,10 +134,21 @@ pub fn overlay(page: &mut Page, scene: Scene, last: bool, t: f32, seconds: f32) 
 
     if last {
         let mut stats: String<40> = String::new();
-        let _ = write!(stats, "{}.{}MHz i2c  {}fps  2 cores", khz / 1000, khz % 1000 / 100, fps_x10 / 10);
+        let _ = write!(
+            stats,
+            "{}.{}MHz i2c  {}fps  2 cores",
+            khz / 1000,
+            khz % 1000 / 100,
+            fps_x10 / 10
+        );
         let width = stats.len() as i32 * 4 + 4;
         target.fill_rect(64 - width / 2, H as i32 - 7, width, 7, false);
-        let _ = Text::with_alignment(&stats, Point::new(64, H as i32 - 2), small, Alignment::Center)
-            .draw(&mut target);
+        let _ = Text::with_alignment(
+            &stats,
+            Point::new(64, H as i32 - 2),
+            small,
+            Alignment::Center,
+        )
+        .draw(&mut target);
     }
 }

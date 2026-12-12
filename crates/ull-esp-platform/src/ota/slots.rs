@@ -1,6 +1,7 @@
 use esp_bootloader_esp_idf::ota::OtaImageState;
-use esp_bootloader_esp_idf::partitions::{AppPartitionSubType, PartitionType};
-use esp_storage::FlashStorage;
+use esp_bootloader_esp_idf::partitions::{
+    AppPartitionSubType, FlashStorage, PartitionEntry, PartitionType,
+};
 use ull_esp_core::otadata;
 
 use super::OtaError;
@@ -8,9 +9,10 @@ use super::shared::{
     layout, ota_number, ota_partition, read_entries, with_partition_table, write_entry,
 };
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug)]
 pub struct UpdateTarget {
     pub partition: AppPartitionSubType,
+    pub entry: PartitionEntry,
     pub offset: u32,
     pub size: u32,
 }
@@ -38,6 +40,7 @@ pub fn next_update_target(flash: &mut FlashStorage<'_>) -> Result<UpdateTarget, 
             .ok_or(OtaError::NoBootablePartition)?;
         Ok(UpdateTarget {
             partition: next,
+            entry,
             offset: entry.offset(),
             size: entry.len(),
         })

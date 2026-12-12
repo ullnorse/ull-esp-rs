@@ -31,12 +31,11 @@ static CORE1_STACK: ConstStaticCell<Stack<16384>> = ConstStaticCell::new(Stack::
 pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     let peripherals = esp_hal::init(Board::default_config());
     ull_esp_platform::runtime::init_default_heap();
-    ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+    ull_esp_platform::runtime::start(peripherals.TIMG0);
     let cpu_ctrl = peripherals.CPU_CTRL;
-    let int1 = peripherals.FROM_CPU_INTR1;
     let board = take_board!(peripherals);
 
-    esp_rtos::start_second_core(cpu_ctrl, int1, CORE1_STACK.take(), render::run);
+    esp_rtos::start_second_core(cpu_ctrl, CORE1_STACK.take(), render::run);
     spawner.spawn(button_task(board.boot_button)?);
 
     let mut i2c = board.i2c0.into_async_with_config(I2c0::default_config())?;

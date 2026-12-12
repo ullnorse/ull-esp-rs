@@ -30,8 +30,14 @@ pub struct Particle {
 }
 
 impl Particle {
-    pub const ZERO: Particle =
-        Particle { sx: 0.0, sy: 0.0, tx: 0.0, ty: 0.0, delay: 0.0, speed: 0.0 };
+    pub const ZERO: Particle = Particle {
+        sx: 0.0,
+        sy: 0.0,
+        tx: 0.0,
+        ty: 0.0,
+        delay: 0.0,
+        speed: 0.0,
+    };
 }
 
 /// Builds one particle per lit text pixel. Returns how many.
@@ -41,8 +47,12 @@ pub fn enter(scratch: &mut [u8], parts: &mut [Particle; MAX], rng: &mut Rng) -> 
     };
     mask.fill(0);
     let style = MonoTextStyle::new(&FONT_10X20, BinaryColor::On);
-    let _ = Text::with_alignment(TEXT, Point::new(64, BASELINE), style, Alignment::Center)
-        .draw(&mut GrayTarget { gray: mask, level: 255 });
+    let _ = Text::with_alignment(TEXT, Point::new(64, BASELINE), style, Alignment::Center).draw(
+        &mut GrayTarget {
+            gray: mask,
+            level: 255,
+        },
+    );
 
     let mut n = 0;
     for y in 0..H {

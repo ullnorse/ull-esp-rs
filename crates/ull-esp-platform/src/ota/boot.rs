@@ -1,6 +1,5 @@
 use esp_bootloader_esp_idf::ota::OtaImageState;
-use esp_bootloader_esp_idf::partitions::AppPartitionSubType;
-use esp_storage::FlashStorage;
+use esp_bootloader_esp_idf::partitions::{AppPartitionSubType, FlashStorage};
 use ull_esp_core::otadata::{self, SelectEntry};
 
 use super::OtaError;

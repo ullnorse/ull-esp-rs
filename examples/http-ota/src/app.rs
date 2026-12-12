@@ -24,7 +24,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     let board = Board::init();
     board.watchdog.start(spawner, &WATCHED)?;
 
-    let mut flash = board.flash.into_storage();
+    let mut flash = board.flash.into_storage()?;
     let (settings, _) = settings::load(&mut flash, settings::built_in());
     let wifi_config = WifiConfig::new(settings.wifi_ssid.as_str(), settings.wifi_password.as_str());
     let wifi = board.wifi.into_station(spawner, &wifi_config)?;

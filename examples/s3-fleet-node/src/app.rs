@@ -17,7 +17,7 @@ static WATCHED: [&Pulse; 1] = [&fleet::PULSE];
 pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     let peripherals = esp_hal::init(Board::default_config());
     ull_esp_platform::runtime::init_default_heap();
-    ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+    ull_esp_platform::runtime::start(peripherals.TIMG0);
     let board = ull_esp_board_s3_devkitc::take_board!(peripherals);
 
     log::info!("s3-fleet-node {}", ESP_APP_DESC.version());
@@ -28,7 +28,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     board.watchdog.start(spawner, &WATCHED)?;
 
     // Settings saved on the board, or setup mode from a phone when there are none.
-    let mut flash = board.flash.into_storage();
+    let mut flash = board.flash.into_storage()?;
     let (settings, source) = settings::load(&mut flash, settings::built_in());
     if let Some(reason) = setup::reason(source) {
         log::info!("setup mode: {reason}");

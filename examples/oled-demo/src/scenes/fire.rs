@@ -26,7 +26,10 @@ pub fn draw(scratch: &mut [u8], rng: &mut Rng, gray: &mut Gray, t: f32, text: &s
     let bob = (sin(t * 2.0) * 1.5) as i32;
     if let Ok(top) = <&mut Gray>::try_from(&mut heat[..W * H]) {
         let _ = Text::with_alignment(text, Point::new(64, 54 + bob), style, Alignment::Center)
-            .draw(&mut GrayTarget { gray: top, level: 255 });
+            .draw(&mut GrayTarget {
+                gray: top,
+                level: 255,
+            });
     }
 
     // Rise: each cell takes the average of the cells below, minus a little.
@@ -50,8 +53,12 @@ pub fn draw(scratch: &mut [u8], rng: &mut Rng, gray: &mut Gray, t: f32, text: &s
     }
     // Letters stay solid white, cut out from their flames by a black outline.
     mask.fill(0);
-    let _ = Text::with_alignment(text, Point::new(64, 54 + bob), style, Alignment::Center)
-        .draw(&mut GrayTarget { gray: mask, level: 255 });
+    let _ = Text::with_alignment(text, Point::new(64, 54 + bob), style, Alignment::Center).draw(
+        &mut GrayTarget {
+            gray: mask,
+            level: 255,
+        },
+    );
     for y in 1..H - 1 {
         for x in 1..W - 1 {
             let i = y * W + x;

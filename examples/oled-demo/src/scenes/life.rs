@@ -40,9 +40,14 @@ pub fn draw(scratch: &mut [u8], rng: &mut Rng, gray: &mut Gray, frame: u32) {
         for x in 0..W {
             let l = (x + W - 1) % W;
             let r = (x + 1) % W;
-            let n = cells[up + l] + cells[up + x] + cells[up + r]
-                + cells[mid + l] + cells[mid + r]
-                + cells[down + l] + cells[down + x] + cells[down + r];
+            let n = cells[up + l]
+                + cells[up + x]
+                + cells[up + r]
+                + cells[mid + l]
+                + cells[mid + r]
+                + cells[down + l]
+                + cells[down + x]
+                + cells[down + r];
             let alive = cells[mid + x] == 1;
             let live = n == 3 || (alive && n == 2);
             next[mid + x] = u8::from(live);
@@ -52,7 +57,11 @@ pub fn draw(scratch: &mut [u8], rng: &mut Rng, gray: &mut Gray, frame: u32) {
     cells.copy_from_slice(next);
 
     for (g, c) in gray.iter_mut().zip(cells.iter()) {
-        *g = if *c == 1 { 255 } else { (*g as u16 * 13 / 16) as u8 };
+        *g = if *c == 1 {
+            255
+        } else {
+            (*g as u16 * 13 / 16) as u8
+        };
     }
 
     if frame % 90 == 0 {

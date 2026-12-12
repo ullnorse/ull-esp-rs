@@ -6,14 +6,18 @@
 //! network across updates.
 
 use esp_bootloader_esp_idf::partitions::{
-    self, DataPartitionSubType, PARTITION_TABLE_MAX_LEN, PartitionType, read_partition_table,
+    self, DataPartitionSubType, FlashStorage, PARTITION_TABLE_MAX_LEN, PartitionType,
+    read_partition_table,
 };
-use esp_storage::FlashStorage;
 use static_cell::StaticCell;
 use thiserror::Error;
 use ull_esp_core::settings::{self as core_settings, RECORD_MAX, SLOT_OFFSETS, Stored};
 
+use crate::ota::FLASH_SECTOR_SIZE;
+
 pub use ull_esp_core::settings::{Invalid, Settings};
+
+const PADDED_RECORD_LEN: usize = RECORD_MAX.next_multiple_of(4);
 
 #[derive(Debug, Error)]
 pub enum SettingsError {
@@ -79,11 +83,14 @@ pub fn load(flash: &mut FlashStorage<'_>, built_in: Settings) -> (&'static Setti
 pub fn save(flash: &mut FlashStorage<'_>, settings: &Settings) -> Result<(), SettingsError> {
     let current = read_current(flash)?;
     let (slot, seq) = core_settings::next_write(current);
-    let mut record = [0u8; RECORD_MAX];
-    core_settings::encode(settings, seq, &mut record);
+    let mut raw = [0xffu8; RECORD_MAX];
+    core_settings::encode(settings, seq, &mut raw);
+    let mut padded = [0xffu8; PADDED_RECORD_LEN];
+    padded[..RECORD_MAX].copy_from_slice(&raw);
+    let offset = SLOT_OFFSETS[slot];
     with_region(flash, |region| {
-        // Writing through the region erases and rewrites the whole sector.
-        region.write(SLOT_OFFSETS[slot], &record)?;
+        region.erase(offset, offset + FLASH_SECTOR_SIZE)?;
+        region.write(offset, &padded)?;
         Ok(())
     })?;
     // Read back: a save that does not verify must not reboot into nothing.
@@ -116,6 +123,6 @@ fn with_region<T>(
     let entry = table
         .find_partition(PartitionType::Data(DataPartitionSubType::Nvs))?
         .ok_or(SettingsError::NoPartition)?;
-    let mut region = entry.as_flash_region(flash);
+    let mut region = entry.as_flash_region(flash)?;
     f(&mut region)
 }

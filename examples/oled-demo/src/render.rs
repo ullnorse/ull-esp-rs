@@ -62,13 +62,20 @@ pub fn run() {
                     break 'reel;
                 }
 
-                r.scenes.draw(shot.scene, &mut r.gray, t + shot.offset, frame_no);
+                r.scenes
+                    .draw(shot.scene, &mut r.gray, t + shot.offset, frame_no);
                 post(&mut r.gray, shot, index == REEL.len() - 1, t);
                 gfx::dither(&r.gray, &mut r.page, frame_no, false);
                 let took = (now_us() - start) as u32;
                 render_us = (render_us * 7 + took) / 8;
 
-                overlay(&mut r.page, shot.scene, index == REEL.len() - 1, t, shot.seconds);
+                overlay(
+                    &mut r.page,
+                    shot.scene,
+                    index == REEL.len() - 1,
+                    t,
+                    shot.seconds,
+                );
                 frame::publish(&r.page);
                 frame_no = frame_no.wrapping_add(1);
                 frames += 1;

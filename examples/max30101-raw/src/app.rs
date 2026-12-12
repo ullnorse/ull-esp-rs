@@ -58,7 +58,7 @@ impl From<ull_max30101::Error<esp_hal::i2c::master::Error>> for AppError {
 pub async fn run(_spawner: embassy_executor::Spawner) -> Result<(), AppError> {
     let peripherals = esp_hal::init(Board::default_config());
     ull_esp_platform::runtime::init_default_heap();
-    ull_esp_platform::runtime::start(peripherals.TIMG0, peripherals.FROM_CPU_INTR0);
+    ull_esp_platform::runtime::start(peripherals.TIMG0);
     let board = ull_esp_board_s3_devkitc::take_board!(peripherals);
 
     // Wiring for this setup, not a board feature: Heart rate 4 click INT to

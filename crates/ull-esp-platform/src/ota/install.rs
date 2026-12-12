@@ -1,6 +1,5 @@
 use esp_bootloader_esp_idf::ota::OtaImageState;
-use esp_bootloader_esp_idf::partitions::AppPartitionSubType;
-use esp_storage::FlashStorage;
+use esp_bootloader_esp_idf::partitions::{AppPartitionSubType, FlashStorage};
 use sha2::{Digest, Sha256};
 use ull_esp_core::image::{APP_DESC_PREFIX_LEN, app_desc, check_chip};
 use ull_esp_core::signature::{PUBLIC_KEY_LEN, SIGNATURE_LEN, verify_image};
@@ -80,7 +79,7 @@ impl PartitionWriter {
         Ok(Self {
             target,
             image_size,
-            next_offset: target.offset,
+            next_offset: 0,
             received_bytes: 0,
             buffered_bytes: 0,
             buffer: AlignedSectorBuffer {
@@ -95,7 +94,7 @@ impl PartitionWriter {
 
     /// Whether any sector of the target partition has been erased or written.
     pub fn touched_flash(&self) -> bool {
-        self.next_offset != self.target.offset
+        self.next_offset != 0
     }
 
     pub fn write_chunk(
@@ -144,8 +143,9 @@ impl PartitionWriter {
         // Advance first: if the erase fails half-way the sector still counts as
         // touched, so cleanup runs.
         self.next_offset += FLASH_SECTOR_SIZE;
-        flash.erase(offset, offset + FLASH_SECTOR_SIZE)?;
-        flash.write_nor(offset, &self.buffer.bytes)?;
+        let mut region = self.target.entry.as_flash_region(flash)?;
+        region.erase(offset, offset + FLASH_SECTOR_SIZE)?;
+        region.write(offset, &self.buffer.bytes)?;
         self.buffer.bytes.fill(0xff);
         self.buffered_bytes = 0;
         Ok(())
@@ -272,8 +272,12 @@ impl Drop for UpdateInstaller<'_> {
             return;
         }
 
-        let start = self.target.offset;
-        if let Err(err) = self.flash.erase(start, start + FLASH_SECTOR_SIZE) {
+        let erased = self
+            .target
+            .entry
+            .as_flash_region(self.flash)
+            .and_then(|mut region| region.erase(0, FLASH_SECTOR_SIZE));
+        if let Err(err) = erased {
             log::warn!("failed to erase OTA target header after aborted install: {err:?}");
         }
     }

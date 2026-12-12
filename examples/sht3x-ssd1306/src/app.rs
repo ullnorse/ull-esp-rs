@@ -29,7 +29,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     board.watchdog.start(spawner, &WATCHED)?;
 
     // Settings saved on the board, or setup mode from a phone when there are none.
-    let mut flash = board.flash.into_storage();
+    let mut flash = board.flash.into_storage()?;
     let (settings, source) = settings::load(&mut flash, settings::built_in());
     if let Some(reason) = setup::reason(source) {
         log::info!("setup mode: {reason}");

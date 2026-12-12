@@ -17,8 +17,7 @@ pub const H: usize = 64;
 pub const BYTES: usize = W * H / 8;
 pub type Page = [u8; BYTES];
 
-static SHARED: Mutex<CriticalSectionRawMutex, RefCell<Page>> =
-    Mutex::new(RefCell::new([0; BYTES]));
+static SHARED: Mutex<CriticalSectionRawMutex, RefCell<Page>> = Mutex::new(RefCell::new([0; BYTES]));
 static PUBLISHED: AtomicU32 = AtomicU32::new(0);
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 

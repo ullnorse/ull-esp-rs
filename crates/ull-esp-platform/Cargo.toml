@@ -28,7 +28,6 @@ esp32 = [
     "esp-println/esp32",
     "esp-radio/esp32",
     "esp-rtos/esp32",
-    "esp-storage/esp32",
 ]
 esp32c6 = [
     "esp-alloc/esp32c6",
@@ -37,7 +36,6 @@ esp32c6 = [
     "esp-println/esp32c6",
     "esp-radio/esp32c6",
     "esp-rtos/esp32c6",
-    "esp-storage/esp32c6",
 ]
 esp32s3 = [
     "esp-alloc/esp32s3",
@@ -46,7 +44,6 @@ esp32s3 = [
     "esp-println/esp32s3",
     "esp-radio/esp32s3",
     "esp-rtos/esp32s3",
-    "esp-storage/esp32s3",
 ]
 
 [dependencies]
@@ -62,7 +59,6 @@ esp-hal.workspace = true
 esp-println.workspace = true
 esp-radio.workspace = true
 esp-rtos.workspace = true
-esp-storage.workspace = true
 heapless.workspace = true
 portable-atomic.workspace = true
 log.workspace = true
