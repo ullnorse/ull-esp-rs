@@ -5,7 +5,6 @@ fn main() {
         "../../crates",
         "../../boards",
         "../../../ull-drivers-rs/ull-sht3x/src",
-        "../../../ull-drivers-rs/ull-ssd1306/src",
     ]);
     export_firmware_identity();
     export_device_env();

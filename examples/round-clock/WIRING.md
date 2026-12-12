@@ -75,7 +75,7 @@ fn panel_config() -> Config {
 
 | What you see | Cause | Fix |
 |---|---|---|
-| Upside down | module mounted the other way | `orientation: Orientation::Rotate180` |
+| Upside down | module mounted the other way | `orientation: Orientation::Rotate0` (default here is `Rotate180`, header at top) |
 | Turned a quarter | same | `Orientation::Rotate90` or `Rotate270` |
 | Face dark red/brown, second hand blue, minute hand blue | red and blue swapped | `color_order: ColorOrder::Rgb` |
 | Face pale yellow, rim and hour hand black | colours inverted | `inverted: false` (or `display.set_inversion(false)` after `init`) |

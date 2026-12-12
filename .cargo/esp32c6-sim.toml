@@ -1,0 +1,12 @@
+# Settings for ESP32-C6 simulator runs in jumperwire, layered over config.toml:
+#
+#   cargo c6-sim --release -p pocket-hello -- --board examples/pocket-hello/board.json
+
+[build]
+target = "riscv32imac-unknown-none-elf"
+
+[target.riscv32imac-unknown-none-elf]
+runner = "jumperwire run --open"
+
+[env]
+ESP_HAL_CONFIG_MIN_CHIP_REVISION = "0"

@@ -15,7 +15,7 @@ use esp_hal::time::Rate;
 use esp_println::println;
 use static_cell::ConstStaticCell;
 use ull_esp_board_s3_devkitc::{Board, BoardError};
-use ull_gc9a01::{Config, FRAME_LEN, Framebuffer, Gc9a01};
+use ull_gc9a01::{Config, FRAME_LEN, Framebuffer, Gc9a01, Orientation};
 
 use crate::clock_face;
 
@@ -25,10 +25,14 @@ use crate::clock_face;
 /// about 50 ms. The pixels are the same at any speed.
 const SPI_MHZ: u32 = 20;
 
-/// Panel settings; the default is the module maker's (no rotation, BGR,
-/// inversion on). Change them here if the picture is wrong: see `../WIRING.md`.
+/// Panel settings: `Rotate180` renders upright with the 7-pin GC9A01 header at
+/// the top (`board.json` in jumperwire and the breadboard mounting). Change
+/// them here if your module is mounted another way: see `../WIRING.md`.
 fn panel_config() -> Config {
-    Config::default()
+    Config {
+        orientation: Orientation::Rotate180,
+        ..Config::default()
+    }
 }
 
 /// The time the clock starts at, seconds after midnight.

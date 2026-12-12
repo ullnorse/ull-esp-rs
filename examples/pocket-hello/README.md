@@ -6,6 +6,7 @@ power and the wake lines once a second. No Wi-Fi, no sensors.
 
 ```sh
 cargo c6-build --release -p pocket-hello
+jumperwire test examples/pocket-hello/jumperwire-test.toml
 cargo c6-run --release -p pocket-hello   # flash over USB-C and show the log
 ```
 

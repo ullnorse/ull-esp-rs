@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "description": "ESP32-S3-DevKitC-1 straddling two stacked full breadboards (top header in bb1 row i, bottom header in bb2 row b) with bridged 3V3 and GND rails and the round 1.28\" 240x240 GC9A01 TFT module tft1 mounted with its 7-pin header at the top (e40..e46). The firmware configures Orientation::Rotate180 so the clock renders upright. Wiring: VCC on 3V3, GND on GND, SCL on GPIO12 (SPI2 SCK), SDA on GPIO11 (SPI2 MOSI), DC on GPIO4, CS on GPIO10, RST on GPIO5.",
+    "firmware": []
+  },
+  "breadboards": [
+    {"id": 1, "type": "full"},
+    {"id": 2, "type": "full", "at": [0, 190]}
+  ],
+  "board": {
+    "col": 4,
+    "chip": "s3",
+    "board": "s3-devkitc-1",
+    "straddle": {"on": 2, "col": 4, "top_row": 8, "bottom_row": 1}
+  },
+  "parts": [
+    {"id": "tft1", "kind": "gc9a01_240", "pins": ["e40", "e46"]}
+  ],
+  "wires": [
+    {"id": "w1", "a": "h4", "b": "T-4", "color": "black", "style": "flat"},
+    {"id": "w2", "a": "h24", "b": "T+24", "color": "red", "style": "flat"},
+    {"id": "w3", "a": "2:e4", "b": "2:B-4", "color": "black", "style": "flat"},
+    {"id": "w4", "a": "T+55", "b": "2:B+55", "color": "red", "style": "flat"},
+    {"id": "w5", "a": "T-57", "b": "2:B-57", "color": "black", "style": "flat"},
+    {"id": "w6", "a": "T+40", "b": "a40", "color": "red", "style": "flat"},
+    {"id": "w7", "a": "T-41", "b": "a41", "color": "black", "style": "flat"},
+    {"id": "w8", "a": "f8", "b": "d42", "color": "yellow", "style": "flat", "via": [[100, 92], [350, 92], [350, 70]]},
+    {"id": "w9", "a": "f9", "b": "c43", "color": "green", "style": "flat", "via": [[110, 95], [340, 95], [340, 60]]},
+    {"id": "w10", "a": "f22", "b": "b44", "color": "white", "style": "flat", "via": [[240, 98], [330, 98], [330, 50]]},
+    {"id": "w11", "a": "f10", "b": "a45", "color": "blue", "style": "flat", "via": [[120, 101], [320, 101], [320, 40]]},
+    {"id": "w12", "a": "f21", "b": "b46", "color": "orange", "style": "flat", "via": [[230, 104], [480, 104]]}
+  ]
+}

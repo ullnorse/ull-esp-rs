@@ -29,5 +29,4 @@ log.workspace = true
 static_cell.workspace = true
 ull-esp-board-s3-devkitc = { path = "../../boards/esp32s3-devkitc-1" }
 ull-esp-platform = { path = "../../crates/ull-esp-platform" }
-# Pinned to the commit the jumperwire simulator's round clock is built with.
-ull-gc9a01 = { git = "https://github.com/ullnorse/ull-drivers-rs", rev = "b750857075bf168e64e307ecfbd0c78d2d4607da", features = ["graphics"] }
+ull-gc9a01 = { version = "0.1", features = ["graphics"] }

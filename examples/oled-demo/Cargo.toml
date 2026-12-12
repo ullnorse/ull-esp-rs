@@ -31,4 +31,4 @@ micromath = "2.1"
 static_cell.workspace = true
 ull-esp-board-devkit-v1 = { path = "../../boards/esp32-devkit-v1" }
 ull-esp-platform = { path = "../../crates/ull-esp-platform" }
-ull-ssd1306 = { path = "../../../ull-drivers-rs/ull-ssd1306" }
+ull-ssd1306 = "0.1"

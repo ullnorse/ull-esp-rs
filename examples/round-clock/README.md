@@ -9,4 +9,7 @@ compared side by side. No Wi-Fi, no updates.
 
 Wiring, flashing and what to check on first power-up: [`WIRING.md`](./WIRING.md).
 
-Not run on hardware yet.
+```sh
+cargo s3-build --release -p round-clock
+jumperwire test examples/round-clock/jumperwire-test.toml
+```

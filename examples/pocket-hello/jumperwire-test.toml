@@ -1,0 +1,78 @@
+# Headless circuit + firmware tests for pocket-hello (`jumperwire test examples/pocket-hello/jumperwire-test.toml`).
+
+layout = "board.json"
+firmware = "../../target/riscv32imac-unknown-none-elf/release/pocket-hello"
+duration = "1.4s"
+
+[[test]]
+name = "pocket-hello reads buttons and drives red/blue LEDs"
+stimuli = [
+  { at = "100ms", press = "up" },
+  { at = "350ms", release = "up" },
+  { at = "400ms", press = "ok" },
+  { at = "650ms", release = "ok" },
+  { at = "700ms", press = "dn" },
+  { at = "1200ms", release = "dn" },
+]
+
+  [[test.expect]]
+  serial_contains = "buttons up=false ok=false dn=false;"
+
+  [[test.expect]]
+  serial_contains = "buttons up=false ok=false dn=true;"
+
+  [[test.expect]]
+  serial_not_contains = "PANIC"
+
+  [[test.expect]]
+  led = "red"
+  lit = false
+  at = "50ms"
+
+  [[test.expect]]
+  led = "blue"
+  lit = false
+  at = "50ms"
+
+  [[test.expect]]
+  led = "red"
+  lit = true
+  at = "250ms"
+
+  [[test.expect]]
+  led = "blue"
+  lit = false
+  at = "250ms"
+
+  [[test.expect]]
+  led = "red"
+  lit = false
+  at = "550ms"
+
+  [[test.expect]]
+  led = "blue"
+  lit = true
+  at = "550ms"
+
+  [[test.expect]]
+  led = "red"
+  lit = true
+  at = "900ms"
+
+  [[test.expect]]
+  led = "blue"
+  lit = true
+  at = "900ms"
+
+  [[test.expect]]
+  led = "red"
+  lit = false
+  at = "1.35s"
+
+  [[test.expect]]
+  led = "blue"
+  lit = false
+  at = "1.35s"
+
+  [[test.expect]]
+  no_warnings = true

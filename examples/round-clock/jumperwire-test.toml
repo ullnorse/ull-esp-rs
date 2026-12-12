@@ -1,0 +1,29 @@
+# Headless circuit + firmware tests for round-clock (`jumperwire test examples/round-clock/jumperwire-test.toml`).
+
+layout = "board.json"
+firmware = "../../target/xtensa-esp32s3-none-elf/release/round-clock"
+duration = "1.5s"
+
+[[test]]
+name = "round-clock drives GC9A01 and ticks 10:08:00 -> 10:08:01"
+
+  [[test.expect]]
+  serial_contains = "gc9a01: SCL GPIO12, SDA GPIO11, DC GPIO4, CS GPIO10, RST GPIO5"
+
+  [[test.expect]]
+  serial_contains = "tft on"
+
+  [[test.expect]]
+  serial_contains = "clock face"
+
+  [[test.expect]]
+  serial_contains = "10:08:00"
+
+  [[test.expect]]
+  serial_contains = "10:08:01"
+
+  [[test.expect]]
+  serial_not_contains = "PANIC"
+
+  [[test.expect]]
+  no_warnings = true
