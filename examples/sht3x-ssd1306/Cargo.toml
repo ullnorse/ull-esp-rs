@@ -28,5 +28,5 @@ heapless.workspace = true
 log.workspace = true
 ull-esp-board-devkit-v1 = { path = "../../boards/esp32-devkit-v1" }
 ull-esp-platform = { path = "../../crates/ull-esp-platform" }
-ull-sht3x = { path = "../../../ull-drivers-rs/ull-sht3x" }
+ull-sht3x = "0.1"
 ull-ssd1306 = { version = "0.1", features = ["graphics"] }

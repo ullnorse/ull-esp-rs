@@ -224,15 +224,13 @@ async fn main(spawner: Spawner) {
 resets the device. See `examples/sht3x-ssd1306/src/app.rs` for an app with
 settings, setup mode, Wi-Fi, updates and sensors.
 
-Published drivers (`ull-gc9a01`, `ull-ssd1306`, `ull-max30101`) are pulled from
-crates.io (`"0.1"`). `examples/sht3x-ssd1306` still uses a sibling
-`../ull-drivers-rs` checkout for `ull-sht3x` until `ull-sht3x` is published.
+Published drivers (`ull-gc9a01`, `ull-ssd1306`, `ull-max30101`, `ull-sht3x`) are pulled from
+crates.io (`"0.1"`).
 
 ## Prerequisites
 
 - the checked-in Rust toolchain channel is `esp` (`rust-version = "1.100"`; source `~/export-esp.sh` for Xtensa `esp32` / `esp32s3` builds)
 - the checked-in Cargo config builds for `xtensa-esp32-none-elf` by default and enables `build-std = ["alloc", "core"]`
-- `examples/sht3x-ssd1306` needs the sibling `ull-drivers-rs` repository for `ull-sht3x`
 - `examples/http-ota`, `examples/s3-fleet-node`, and `examples/sht3x-ssd1306` read `~/.config/ull-esp/device.env` when present (see Shared configuration)
 
 ## Commands
