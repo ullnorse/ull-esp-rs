@@ -10,8 +10,9 @@ For each frame size and JPEG quality it streams for --secs and reports
 frames per second, KB/s and average frame size, decoding every frame (Pillow,
 if installed). With several viewers fps is per viewer, KB/s the total, and a
 viewer refused or reset before its first frame counts as failed. For this firmware it also reports capture fps, RSSI and raw TCP
-(/blast) with the camera on and off. Results are printed as a Markdown table
-and saved as JSON next to this script under bench-results/.
+(/blast) with the camera on and off. Each row is saved as JSON next to this
+script under bench-results/ as soon as it is measured, a step that fails as a
+row with its error, and the table is printed in Markdown at the end.
 
 CameraWebServer is the arduino-esp32 example built for the AI-Thinker pins
 with the Wi-Fi from ~/.config/ull-esp/device.env (ARDUINO_CLI and
@@ -141,56 +142,69 @@ def capture_rates(before, after):
             "isr_cyc_per_byte": round(cycles / max(1, words), 1)}
 
 
-def blast(host, kib):
+class Results(list):
+    """Rows, rewritten to one bench-results file after each."""
+
+    def __init__(self):
+        super().__init__()
+        self.path = HERE / "bench-results" / time.strftime("%Y%m%d-%H%M%S.json")
+        self.path.parent.mkdir(exist_ok=True)
+
+    def step(self, key, measure):
+        """Records `key` with what `measure` returns, or with its error."""
+        try:
+            row = key | measure()
+        except Exception as e:
+            row = key | {"error": f"{type(e).__name__}: {e}"}
+        self.append(row)
+        print(row, flush=True)
+        self.path.write_text(json.dumps(self, indent=1))
+
+
+def ours_row(host, size, q, n, secs):
+    get(host, f"/set?size={size}&q={q}")
+    time.sleep(2)
+    before = ours_stats(host)
+    row = viewers(host, n, secs)
+    after = ours_stats(host)
+    return row | capture_rates(before, after) | {
+        k: after[k] - before[k] for k in ("dropped", "overruns", "overflows", "truncated")} | {"rssi": after["rssi"]}
+
+
+def blast(host, kib, camera):
+    get(host, "/set?size=svga&q=12")
+    get(host, f"/set?camera={camera}")
     t = time.time()
     n = len(get(host, f"/blast?kib={kib}", timeout=300))
-    return round(n / 1000 / (time.time() - t), 1)
+    return {"kB_s": round(n / 1000 / (time.time() - t), 1), "rssi": ours_stats(host)["rssi"]}
 
 
-def measure_ours(host, sizes, qualities, counts, secs, kib, reset):
+def measure_ours(rows, host, sizes, qualities, counts, secs, kib, reset):
     if wait_up(host, "/stats", reset) is None:
-        return [{"fw": "ours", "error": "did not answer"}]
-    rows = []
+        return rows.step({"fw": "ours"}, lambda: {"error": "did not answer"})
     for size in sizes:
         for q in qualities:
-            get(host, f"/set?size={size}&q={q}")
             for n in counts:
-                time.sleep(2)
-                before = ours_stats(host)
-                row = {"fw": "ours", "size": size, "q": q, **viewers(host, n, secs)}
-                after = ours_stats(host)
-                row.update(capture_rates(before, after))
-                row.update({k: after[k] - before[k] for k in ("dropped", "overruns", "overflows", "truncated")})
-                row["rssi"] = after["rssi"]
-                rows.append(row)
-                print(row, flush=True)
-    if kib:
-        get(host, "/set?size=svga&q=12")
-        on = blast(host, kib)
-        get(host, "/set?camera=off")
-        off = blast(host, kib)
-        get(host, "/set?camera=on")
-        rows.append({"fw": "ours", "blast_kB_s_camera_on": on, "blast_kB_s_camera_off": off,
-                     "rssi": ours_stats(host)["rssi"]})
-        print(rows[-1], flush=True)
-    return rows
+                rows.step({"fw": "ours", "size": size, "q": q}, lambda: ours_row(host, size, q, n, secs))
+    # Off first, so the camera is left on.
+    for camera in ["off", "on"] if kib else []:
+        rows.step({"fw": "ours", "blast": f"camera {camera}"}, lambda: blast(host, kib, camera))
 
 
-def measure_cws(host, sizes, qualities, secs, variant, reset):
+def cws_row(host, size, q, secs):
+    get(host, f"/control?var=framesize&val={CWS_SIZE[size]}")
+    get(host, f"/control?var=quality&val={q}")
+    time.sleep(2)
+    return stream(host, 81, "/stream", secs)
+
+
+def measure_cws(rows, host, sizes, qualities, secs, variant, reset):
     fw = f"cws-{variant}"
     if wait_up(host, "/status", reset) is None:
-        print(f"{fw} did not answer", flush=True)
-        return [{"fw": fw, "error": "did not answer (no Wi-Fi or camera init failed)"}]
-    rows = []
+        return rows.step({"fw": fw}, lambda: {"error": "did not answer (no Wi-Fi or camera init failed)"})
     for size in sizes:
         for q in qualities:
-            get(host, f"/control?var=framesize&val={CWS_SIZE[size]}")
-            get(host, f"/control?var=quality&val={q}")
-            time.sleep(2)
-            row = {"fw": fw, "size": size, "q": q, **stream(host, 81, "/stream", secs)}
-            rows.append(row)
-            print(row, flush=True)
-    return rows
+            rows.step({"fw": fw, "size": size, "q": q}, lambda: cws_row(host, size, q, secs))
 
 
 def run(*cmd, **kw):
@@ -249,15 +263,13 @@ def table(rows):
     out = ["| fw | size | q | viewers | failed | fps | KB/s | frame B | capture fps | dropped | overruns | ISR CPU % | ISR cyc/B | bad | max gap s | RSSI |",
            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        if "size" in r:
+        if "fps" in r:
             out.append(f"| {r['fw']} | {r['size']} | {r['q']} | {r.get('viewers', 1)} | {r.get('failed', '')} | {r['fps']} | {r['kB_s']} | {r['avg_frame']} | "
                        f"{r.get('capture_fps', '')} | {r.get('dropped', '')} | {r.get('overruns', '')} | {r.get('isr_cpu_pct', '')} | {r.get('isr_cyc_per_byte', '')} | {r['bad']} | {r['max_gap_s']} | {r.get('rssi', '')} |")
     for r in rows:
-        if "error" in r:
-            out.append(f"\n{r['fw']}: {r['error']}")
-        if "blast_kB_s_camera_on" in r:
-            out.append(f"\nraw TCP (/blast): {r['blast_kB_s_camera_on']} KB/s camera on, "
-                       f"{r['blast_kB_s_camera_off']} KB/s camera off, RSSI {r['rssi']} dBm")
+        if "blast" in r or "error" in r:
+            out.append("\n" + " ".join(str(r[k]) for k in ("fw", "size", "q", "blast") if k in r) + ": " +
+                       r.get("error", f"raw TCP (/blast) {r.get('kB_s')} KB/s, RSSI {r.get('rssi')} dBm"))
     return "\n".join(out)
 
 
@@ -274,30 +286,22 @@ def main():
     ap.add_argument("--cws", choices=["stock", "drive1x", "both"], default="both")
     a = ap.parse_args()
     sizes, qualities = a.sizes.split(","), [int(q) for q in a.qualities.split(",")]
-    rows, again = [], lambda: reset(a.port)
+    rows, again = Results(), lambda: reset(a.port)
     try:
         if a.only in (None, "ours"):
             if a.only is None:
                 flash_ours(a.port)
-            rows += measure_ours(a.host, sizes, qualities, [int(n) for n in a.viewers.split(",")], a.secs, a.blast_kib, again)
+            measure_ours(rows, a.host, sizes, qualities, [int(n) for n in a.viewers.split(",")], a.secs, a.blast_kib, again)
         if a.only in (None, "cws"):
             try:
                 for variant in ["stock", "drive1x"] if a.cws == "both" else [a.cws]:
                     flash_cws(a.port, variant)
-                    rows += measure_cws(a.host, sizes, qualities, a.secs, variant, again)
+                    measure_cws(rows, a.host, sizes, qualities, a.secs, variant, again)
             finally:
                 flash_ours(a.port)
     finally:
-        save(rows)
-
-
-def save(rows):
-    results = HERE / "bench-results"
-    results.mkdir(exist_ok=True)
-    name = results / time.strftime("%Y%m%d-%H%M%S.json")
-    name.write_text(json.dumps(rows, indent=1))
-    print(table(rows))
-    print(f"\nsaved {name}")
+        print(table(rows))
+        print(f"\nsaved {rows.path}")
 
 
 if __name__ == "__main__":
