@@ -37,6 +37,11 @@ const TX_BYTES: usize = 32 * 1024;
 /// Longest wait for a frame before a request gives up, so a stopped camera
 /// cannot hold every worker.
 const FRAME_WAIT: Duration = Duration::from_secs(2);
+/// Longest silence from a client before its connection is dropped. Above
+/// a few retransmissions: each doubles the wait (RFC 6298 §5.5), and once
+/// one waits longer than this the client has nothing to answer, so a lossy
+/// but live link was reset at 10 s.
+const SILENCE: Duration = Duration::from_secs(30);
 /// Longest wait for a client to close after the response.
 const LINGER: Duration = Duration::from_secs(2);
 
@@ -134,7 +139,7 @@ async fn http_task(
             .sender()
             .send_modify(|m| *m = m.map(|m| m ^ 1 << index))
     };
-    socket.set_timeout(Some(Duration::from_secs(10)));
+    socket.set_timeout(Some(SILENCE));
     loop {
         accepting.get_and(|mask| mask >> index <= 1).await;
         toggle();
