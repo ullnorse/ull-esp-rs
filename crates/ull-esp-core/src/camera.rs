@@ -47,36 +47,60 @@ impl Framer {
     /// `bytes` for the next call; returns `None` when `bytes` runs out first.
     /// The caller hands the same `out` back until a frame is returned.
     pub fn feed(&mut self, bytes: &mut impl Iterator<Item = u8>, out: &mut [u8]) -> Option<usize> {
-        let (mut len, mut prev) = (self.len, self.prev);
-        let mut done = None;
-        for byte in bytes.by_ref() {
-            let marker = prev == 0xFF;
-            prev = byte;
-            if marker && byte == SOI {
-                if len.is_some() {
-                    self.truncated += 1;
-                }
-                len = out.get_mut(..2).map(|start| {
-                    start.copy_from_slice(&[0xFF, SOI]);
-                    2
-                });
-            } else if let Some(n) = len {
-                if let Some(slot) = out.get_mut(n) {
-                    *slot = byte;
-                    len = Some(n + 1);
-                    if marker && byte == EOI {
-                        (len, done) = (None, Some(n + 1));
-                        break;
+        let mut prev = self.prev;
+        let done = 'feed: loop {
+            let Some(mut n) = self.len else {
+                // Between frames: only an SOI matters.
+                loop {
+                    let Some(byte) = bytes.next() else {
+                        break 'feed None;
+                    };
+                    let marker = prev == 0xFF;
+                    prev = byte;
+                    if marker && byte == SOI {
+                        self.len = start(out);
+                        continue 'feed;
                     }
-                } else {
+                }
+            };
+            // Inside a frame, the hot loop: copy until EOI, SOI or a full buffer.
+            loop {
+                let Some(byte) = bytes.next() else {
+                    self.len = Some(n);
+                    break 'feed None;
+                };
+                let marker = prev == 0xFF;
+                prev = byte;
+                if marker && byte == SOI {
+                    self.truncated += 1;
+                    self.len = start(out);
+                    continue 'feed;
+                }
+                let Some(slot) = out.get_mut(n) else {
                     self.overflows += 1;
-                    len = None;
+                    self.len = None;
+                    continue 'feed;
+                };
+                *slot = byte;
+                n += 1;
+                if marker && byte == EOI {
+                    self.len = None;
+                    break 'feed Some(n);
                 }
             }
-        }
-        (self.len, self.prev) = (len, prev);
+        };
+        self.prev = prev;
         done
     }
+}
+
+/// Writes an SOI at the start of `out` and returns its length, or `None` if
+/// it does not fit.
+fn start(out: &mut [u8]) -> Option<usize> {
+    out.get_mut(..2).map(|start| {
+        start.copy_from_slice(&[0xFF, SOI]);
+        2
+    })
 }
 
 /// A finished frame: which buffer holds it, its length and its sequence
