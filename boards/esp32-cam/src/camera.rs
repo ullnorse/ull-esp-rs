@@ -102,7 +102,7 @@ impl Sensor {
     pub async fn set_frame_size(&mut self, size: FrameSize) -> Result<(), BoardError> {
         match self {
             Self::Ov2640(s) => s.set_frame_size(&mut Delay, ov2640_size(size)?).await?,
-            Self::Ov3660(s) => s.set_frame_size(size).await?,
+            Self::Ov3660(s) => s.set_frame_size(&mut Delay, size).await?,
         }
         Ok(())
     }
