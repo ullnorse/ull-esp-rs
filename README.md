@@ -275,6 +275,9 @@ member's dependencies.
 ## Commands
 
 ```bash
+# everything below plus rustfmt and clippy (warnings are errors) for each chip
+scripts/check.sh
+
 # host unit tests for hardware-free logic (otadata, signatures, settings, HTTP, setup)
 cargo +stable test -p ull-esp-core --target x86_64-unknown-linux-gnu
 
