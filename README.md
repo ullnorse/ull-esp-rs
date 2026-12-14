@@ -42,6 +42,7 @@ ull-esp-rs/
 │   ├── ull-esp-core/
 │   └── ull-esp-platform/
 ├── boards/
+│   ├── esp32-cam/
 │   ├── esp32-devkit-v1/
 │   ├── esp32c3-supermini/
 │   ├── esp32s3-devkitc-1/
@@ -49,6 +50,7 @@ ull-esp-rs/
 └── examples/
     ├── blinky/
     ├── c3-blinky/
+    ├── esp32-cam-stream/
     ├── http-ota/
     ├── max30101-raw/
     ├── oled-demo/
@@ -60,6 +62,8 @@ ull-esp-rs/
     └── ull-pocket/
 ```
 
+`boards/esp32-cam` contains `ull-esp-board-esp32-cam` (not published: it uses
+`ull-ov2640` and `ull-ov3660` from a sibling `ull-drivers-rs` checkout);
 `boards/esp32-devkit-v1` contains the Cargo package `ull-esp-board-devkit-v1`;
 `boards/esp32c3-supermini` contains `ull-esp-board-c3-supermini`;
 `boards/esp32s3-devkitc-1` contains `ull-esp-board-s3-devkitc`;

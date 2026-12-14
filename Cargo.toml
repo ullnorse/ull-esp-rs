@@ -12,6 +12,7 @@ members = [
     "examples/blinky",
     "examples/c3-blinky",
     "examples/http-ota",
+    "examples/esp32-cam-stream",
     "examples/pocket-hello",
     "examples/max30101-raw",
     "examples/s3-fleet-node",
