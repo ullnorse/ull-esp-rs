@@ -1,5 +1,7 @@
 #![no_std]
 
+#[cfg(feature = "esp32")]
+pub mod camera;
 pub mod config;
 pub mod error;
 pub mod flash;

@@ -22,8 +22,9 @@ test = false
 doctest = false
 bench = false
 
-# The workspace forbids unsafe code; this crate only denies it, for the one
-# exported log timestamp symbol in `runtime`.
+# The workspace forbids unsafe code; this crate only denies it, for the
+# exported log timestamp symbol in `runtime` and the register and DMA work in
+# `camera`.
 [lints.rust]
 unsafe_code = "deny"
 
