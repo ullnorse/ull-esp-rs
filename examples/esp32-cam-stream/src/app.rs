@@ -25,9 +25,10 @@ use crate::ESP_APP_DESC;
 
 /// Concurrent HTTP connections.
 const WORKERS: usize = 3;
-/// Largest JPEG frame kept; three of these live in PSRAM. UXGA at the
-/// default quality stays well under it.
-const FRAME_BYTES: usize = 256 * 1024;
+/// Largest JPEG frame kept: a fifth of a byte per pixel at QXGA (2048 x
+/// 1536). Three of these take 1.9 MB of the 4 MB PSRAM. Measured on a
+/// detailed scene at q12: UXGA ~140 KB, QXGA over 256 KB.
+const FRAME_BYTES: usize = 2048 * 1536 / 5;
 /// Socket send buffer, in PSRAM: smoltcp copies out of it with the CPU, so
 /// it need not be DMA-capable, and internal RAM is short.
 const TX_BYTES: usize = 32 * 1024;
@@ -45,7 +46,8 @@ static SENSOR: StaticCell<Shared<(Sensor, Power, Config)>> = StaticCell::new();
 /// One worker listens at a time. smoltcp 0.13 gives a segment to the first
 /// socket that accepts it and a listening socket accepts any SYN, so a
 /// retransmitted SYN reached a second listener while the first was in
-/// SYN-RECEIVED for the same client: two SYN-ACKs, then a reset.
+/// SYN-RECEIVED for the same client: two SYN-ACKs, then a reset. The cost:
+/// a client whose SYN arrives while another is in SYN-RECEIVED is refused.
 static LISTENER: Mutex<CriticalSectionRawMutex, ()> = Mutex::new(());
 /// Frames written to HTTP clients.
 static SENT: AtomicU32 = AtomicU32::new(0);
