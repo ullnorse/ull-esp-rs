@@ -34,12 +34,19 @@ const TX_BYTES: usize = 32 * 1024;
 /// Longest wait for a frame before a request gives up, so a stopped camera
 /// cannot hold every worker.
 const FRAME_WAIT: Duration = Duration::from_secs(2);
+/// Longest wait for a client to close after the response.
+const LINGER: Duration = Duration::from_secs(2);
 
 type Shared<T> = Mutex<CriticalSectionRawMutex, T>;
 
 static RESOURCES: WifiStackResources<{ WORKERS + 1 }> = WifiStackResources::new();
 static CAPTURE: StaticCell<Capture> = StaticCell::new();
 static SENSOR: StaticCell<Shared<(Sensor, Power, Config)>> = StaticCell::new();
+/// One worker listens at a time. smoltcp 0.13 gives a segment to the first
+/// socket that accepts it and a listening socket accepts any SYN, so a
+/// retransmitted SYN reached a second listener while the first was in
+/// SYN-RECEIVED for the same client: two SYN-ACKs, then a reset.
+static LISTENER: Mutex<CriticalSectionRawMutex, ()> = Mutex::new(());
 /// Frames written to HTTP clients.
 static SENT: AtomicU32 = AtomicU32::new(0);
 
@@ -104,12 +111,23 @@ async fn http_task(
     loop {
         let mut socket = TcpSocket::new(stack, &mut rx, tx);
         socket.set_timeout(Some(Duration::from_secs(10)));
-        if socket.accept(80).await.is_ok() {
+        let accepted = {
+            let _turn = LISTENER.lock().await;
+            socket.accept(80).await
+        };
+        if accepted.is_ok() {
             if let Err(err) = serve(&mut socket, capture, sensor).await {
                 log::debug!("http: {err:?}");
             }
+            // Wait for the client's FIN before the abort below: a reset that
+            // overtakes the response makes the client drop what it has not
+            // read yet.
             socket.close();
-            let _ = socket.flush().await;
+            let _ = with_timeout(LINGER, async {
+                let mut sink = [0; 64];
+                while let Ok(1..) = socket.read(&mut sink).await {}
+            })
+            .await;
         }
         socket.abort();
     }
