@@ -144,10 +144,12 @@ async fn http_task(
             if let Err(err) = serve(&mut socket, capture, sensor).await {
                 log::debug!("http: {err:?}");
             }
-            // Wait for the client's FIN before the abort below: a reset that
-            // overtakes the response makes the client drop what it has not
-            // read yet.
+            // Wait until the send ring and our FIN are acked (bounded by the
+            // socket timeout), then for the client's FIN: the abort below
+            // drops unsent data, and a reset that overtakes the response
+            // makes the client drop what it has not read yet.
             socket.close();
+            let _ = socket.flush().await;
             let _ = with_timeout(LINGER, async {
                 let mut sink = [0; 64];
                 while let Ok(1..) = socket.read(&mut sink).await {}
