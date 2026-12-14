@@ -7,7 +7,7 @@ For the current design direction, see [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 This repository sits between app code and device drivers:
 
 - `ull-drivers-rs` owns reusable chip and module drivers (from crates.io `0.1`)
-- `ull-esp-rs` owns ESP32 runtime, Wi-Fi, board, flash, and OTA setup (all 6 crates live on crates.io at `0.1.0`, zero sibling-path dependencies)
+- `ull-esp-rs` owns ESP32 runtime, Wi-Fi, board, flash, and OTA setup (all 6 published crates live on crates.io at `0.1.0`; only the unpublished ESP32-CAM board and example need a sibling checkout, see below)
 - app repositories own task topology and product logic
 
 ## The `ull` Stack
@@ -260,7 +260,11 @@ settings, setup mode, Wi-Fi, updates and sensors.
 
 All `ull-*` driver crates (`ull-bmp580`, `ull-gc9a01`, `ull-lis2dw12`, `ull-max17048`,
 `ull-max30101`, `ull-sht3x`, `ull-sht4x`, `ull-ssd1306`, `ull-ssd1681`) are pulled from
-crates.io (`"0.1"`), with zero sibling-path dependencies.
+crates.io (`"0.1"`). The exception is the unpublished `ull-ov2640` and
+`ull-ov3660`, which `boards/esp32-cam` takes by path: until they are on
+crates.io the workspace builds only with `ull-drivers-rs` checked out next
+to this repository (`../ull-drivers-rs`), because Cargo resolves every
+member's dependencies.
 
 ## Prerequisites
 
