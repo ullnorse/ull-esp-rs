@@ -60,29 +60,49 @@ impl Sensor {
     /// Probes `0x3C`, then `0x30`, and initialises the sensor that answers.
     async fn init(bus: Bus, config: &Config) -> Result<Self, BoardError> {
         let mut ov3660 = Ov3660::new(bus);
-        if ov3660.read_id().await.is_ok() {
-            let sensor = ull_ov3660::Config {
-                size: config.size,
-                quality: config.quality,
-                mirror: config.mirror,
-                flip: config.flip,
-                xclk_hz: XCLK.as_hz(),
-                ..ull_ov3660::Config::DEFAULT
-            };
-            ov3660.init(&mut Delay, &sensor).await?;
-            ov3660.set_output_drive(1).await?;
-            return Ok(Self::Ov3660(ov3660));
-        }
-        let mut ov2640 = Ov2640::new(ov3660.release());
-        let sensor = ull_ov2640::Config {
-            size: ov2640_size(config.size)?,
-            quality: config.quality,
-            mirror: config.mirror,
-            flip: config.flip,
-            ..ull_ov2640::Config::DEFAULT
+        let mut sensor = if ov3660.read_id().await.is_ok() {
+            Self::Ov3660(ov3660)
+        } else {
+            Self::Ov2640(Ov2640::new(ov3660.release()))
         };
-        ov2640.init(&mut Delay, &sensor).await?;
-        Ok(Self::Ov2640(ov2640))
+        sensor.reinit(config).await?;
+        Ok(sensor)
+    }
+
+    /// Resets the sensor and applies `config`, as at power-up. Needed after
+    /// [`Power::set`] turns it back on: the OV3660 keeps its registers in
+    /// hardware standby (DS v1.3 §2.6.1) but, seen on hardware, sends no
+    /// frames after waking until it is initialised again.
+    ///
+    /// # Errors
+    ///
+    /// [`BoardError::FrameSize`] if the OV2640 lacks the size, or a bus error.
+    pub async fn reinit(&mut self, config: &Config) -> Result<(), BoardError> {
+        match self {
+            Self::Ov3660(s) => {
+                let sensor = ull_ov3660::Config {
+                    size: config.size,
+                    quality: config.quality,
+                    mirror: config.mirror,
+                    flip: config.flip,
+                    xclk_hz: XCLK.as_hz(),
+                    ..ull_ov3660::Config::DEFAULT
+                };
+                s.init(&mut Delay, &sensor).await?;
+                s.set_output_drive(1).await?;
+            }
+            Self::Ov2640(s) => {
+                let sensor = ull_ov2640::Config {
+                    size: ov2640_size(config.size)?,
+                    quality: config.quality,
+                    mirror: config.mirror,
+                    flip: config.flip,
+                    ..ull_ov2640::Config::DEFAULT
+                };
+                s.init(&mut Delay, &sensor).await?;
+            }
+        }
+        Ok(())
     }
 
     /// The sensor's name.
@@ -175,11 +195,10 @@ pub struct Camera {
 pub struct Power(Output<'static>);
 
 impl Power {
-    /// Off is hardware standby: the OV3660 halts its clock and keeps its
-    /// registers (OV3660 DS v1.3 §2.6.1), so on needs no new init; on waits
-    /// the 20 ms before SCCB access (§2.4). The OV2640 DS v1.6 does not say
-    /// whether standby keeps registers: UNVERIFIED for that sensor.
-    /// Stop the capture first: frames cut off by power-down are dropped.
+    /// Off is hardware standby (OV3660 DS v1.3 §2.6.1); on waits the 20 ms
+    /// before SCCB access (§2.4), after which the sensor needs
+    /// [`Sensor::reinit`]. Stop the capture first: a frame cut off by
+    /// power-down is dropped.
     pub async fn set(&mut self, on: bool) {
         if on {
             camera::pause_xclk(false);

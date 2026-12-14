@@ -2,3 +2,4 @@
 /Cargo.lock
 /examples/*/.env
 *.bin
+examples/esp32-cam-stream/bench-results/

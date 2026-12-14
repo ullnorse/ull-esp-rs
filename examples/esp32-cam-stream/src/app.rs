@@ -39,7 +39,7 @@ type Shared<T> = Mutex<CriticalSectionRawMutex, T>;
 
 static RESOURCES: WifiStackResources<{ WORKERS + 1 }> = WifiStackResources::new();
 static CAPTURE: StaticCell<Capture> = StaticCell::new();
-static SENSOR: StaticCell<Shared<(Sensor, Power)>> = StaticCell::new();
+static SENSOR: StaticCell<Shared<(Sensor, Power, Config)>> = StaticCell::new();
 /// Frames written to HTTP clients.
 static SENT: AtomicU32 = AtomicU32::new(0);
 
@@ -70,7 +70,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
         config.quality
     );
     let capture = CAPTURE.init(camera.capture);
-    let sensor = SENSOR.init(Mutex::new((camera.sensor, camera.power)));
+    let sensor = SENSOR.init(Mutex::new((camera.sensor, camera.power, config)));
 
     let wifi_config = WifiConfig::new(settings.wifi_ssid.as_str(), settings.wifi_password.as_str());
     let wifi = board.wifi.into_station_with(
@@ -97,7 +97,7 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
 async fn http_task(
     stack: Stack<'static>,
     capture: &'static Capture,
-    sensor: &'static Shared<(Sensor, Power)>,
+    sensor: &'static Shared<(Sensor, Power, Config)>,
 ) {
     let mut rx = [0; 1024];
     let tx = psram_buffer(TX_BYTES);
@@ -120,7 +120,7 @@ type Io = Result<(), embassy_net::tcp::Error>;
 async fn serve(
     socket: &mut TcpSocket<'_>,
     capture: &Capture,
-    sensor: &Shared<(Sensor, Power)>,
+    sensor: &Shared<(Sensor, Power, Config)>,
 ) -> Io {
     let mut request = [0; 512];
     let mut len = 0;
@@ -175,20 +175,30 @@ async fn serve(
         }
         b"/set" => {
             let mut sensor = sensor.lock().await;
-            let (sensor, power) = &mut *sensor;
+            let (sensor, power, config) = &mut *sensor;
             capture.stop();
             let mut on = true;
             for pair in query.split(|&b| b == b'&') {
                 let result = match pair {
                     [b's', b'i', b'z', b'e', b'=', size @ ..] => match frame_size(size) {
-                        Some(size) => sensor.set_frame_size(size).await,
+                        Some(size) => {
+                            config.size = size;
+                            sensor.set_frame_size(size).await
+                        }
                         None => Ok(()),
                     },
-                    [b'q', b'=', q @ ..] => sensor.set_quality(number(q).min(63) as u8).await,
+                    [b'q', b'=', q @ ..] => {
+                        config.quality = number(q).min(63) as u8;
+                        sensor.set_quality(config.quality).await
+                    }
                     [b'c', b'a', b'm', b'e', b'r', b'a', b'=', state @ ..] => {
                         on = state != b"off";
                         power.set(on).await;
-                        Ok(())
+                        if on {
+                            sensor.reinit(config).await
+                        } else {
+                            Ok(())
+                        }
                     }
                     _ => Ok(()),
                 };
