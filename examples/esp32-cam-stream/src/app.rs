@@ -12,7 +12,7 @@ use embassy_net::Stack;
 use embassy_net::tcp::TcpSocket;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
-use embassy_time::Duration;
+use embassy_time::{Duration, with_timeout};
 use embedded_io_async::Write;
 use static_cell::StaticCell;
 use ull_esp_board_esp32_cam::{Board, BoardError, Config, FrameSize, Power, Sensor, psram_buffer};
@@ -31,6 +31,9 @@ const FRAME_BYTES: usize = 256 * 1024;
 /// Socket send buffer, in PSRAM: smoltcp copies out of it with the CPU, so
 /// it need not be DMA-capable, and internal RAM is short.
 const TX_BYTES: usize = 32 * 1024;
+/// Longest wait for a frame before a request gives up, so a stopped camera
+/// cannot hold every worker.
+const FRAME_WAIT: Duration = Duration::from_secs(2);
 
 type Shared<T> = Mutex<CriticalSectionRawMutex, T>;
 
@@ -139,7 +142,9 @@ async fn serve(
     match path {
         b"/" => respond(socket, "text/html", INDEX.as_bytes()).await,
         b"/jpg" => {
-            let frame = capture.frame(None).await;
+            let Ok(frame) = with_timeout(FRAME_WAIT, capture.frame(None)).await else {
+                return respond(socket, "text/plain", b"no frame\n").await;
+            };
             respond(socket, "image/jpeg", &frame).await?;
             SENT.fetch_add(1, Ordering::Relaxed);
             Ok(())
@@ -207,7 +212,9 @@ async fn stream(socket: &mut TcpSocket<'_>, capture: &Capture) -> Io {
         .await?;
     let mut seen = None;
     loop {
-        let frame = capture.frame(seen).await;
+        let Ok(frame) = with_timeout(FRAME_WAIT, capture.frame(seen)).await else {
+            return Ok(());
+        };
         seen = Some(frame.sequence);
         let mut head = heapless_text();
         let _ = write!(
