@@ -4,6 +4,7 @@ members = [
     "crates/ull-esp-core",
     "crates/ull-esp-platform",
     "boards/esp32-devkit-v1",
+    "boards/esp32-cam",
     "boards/esp32c3-supermini",
     "boards/ull-pocket",
     "boards/esp32s3-devkitc-1",
