@@ -4,10 +4,12 @@
     ./bench.py                    flash both, measure both, restore this firmware
     ./bench.py --only ours        measure the running Rust firmware, no flashing
     ./bench.py --only cws         flash and measure CameraWebServer, then restore
+    ./bench.py --only ours --viewers 1,2,3,4    several clients stream at once
 
 For each frame size and JPEG quality it streams for --secs and reports
 frames per second, KB/s and average frame size, decoding every frame (Pillow,
-if installed). For this firmware it also reports capture fps, RSSI and raw TCP
+if installed). With several viewers fps is per viewer, KB/s the total, and a
+viewer refused or reset before its first frame counts as failed. For this firmware it also reports capture fps, RSSI and raw TCP
 (/blast) with the camera on and off. Results are printed as a Markdown table
 and saved as JSON next to this script under bench-results/.
 
@@ -22,7 +24,7 @@ when missing. A firmware that does not answer is reset and given three tries,
 then recorded as not answering.
 """
 
-import argparse, http.client, io, json, os, re, shutil, subprocess, time, urllib.request
+import argparse, http.client, io, json, os, re, shutil, subprocess, threading, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -100,11 +102,32 @@ def stream(host, port, path, secs):
     }
 
 
+def viewers(host, n, secs):
+    """`n` clients stream /stream at once; the rates of one row."""
+    rows = [{"error": "no answer"}] * n
+    def one(i):
+        try:
+            rows[i] = stream(host, 80, "/stream", secs)
+        except (OSError, http.client.HTTPException) as e:
+            rows[i] = {"error": type(e).__name__}
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    ok = [r for r in rows if r.get("frames")]
+    return {"viewers": n, "failed": n - len(ok), "fps": "/".join(str(r["fps"]) for r in ok) or 0,
+            "kB_s": round(sum(r["kB_s"] for r in ok), 1),
+            "avg_frame": int(sum(r["avg_frame"] for r in ok) / max(1, len(ok))),
+            "frames": sum(r["frames"] for r in ok), "bad": sum(r["bad"] for r in ok),
+            "max_gap_s": max((r["max_gap_s"] for r in ok), default=0)}
+
+
 def ours_stats(host):
     text = get(host, "/stats").decode()
     num = lambda key: int(re.search(rf"{key}: (\d+)", text)[1])
     rssi = re.search(r"rssi Some\((-?\d+)\)", text)
-    return {k: num(k) for k in ("frames", "overruns", "overflows", "truncated", "chunks", "isr_cycles")} | {
+    return {k: num(k) for k in ("frames", "dropped", "overruns", "overflows", "truncated", "chunks", "isr_cycles")} | {
         "rssi": int(rssi[1]) if rssi else None, "t": time.time()}
 
 
@@ -124,21 +147,23 @@ def blast(host, kib):
     return round(n / 1000 / (time.time() - t), 1)
 
 
-def measure_ours(host, sizes, qualities, secs, kib, reset):
+def measure_ours(host, sizes, qualities, counts, secs, kib, reset):
     if wait_up(host, "/stats", reset) is None:
         return [{"fw": "ours", "error": "did not answer"}]
     rows = []
     for size in sizes:
         for q in qualities:
             get(host, f"/set?size={size}&q={q}")
-            time.sleep(2)
-            before = ours_stats(host)
-            row = {"fw": "ours", "size": size, "q": q, **stream(host, 80, "/stream", secs)}
-            after = ours_stats(host)
-            row.update(capture_rates(before, after))
-            row.update({k: after[k] for k in ("rssi", "overruns", "overflows", "truncated")})
-            rows.append(row)
-            print(row, flush=True)
+            for n in counts:
+                time.sleep(2)
+                before = ours_stats(host)
+                row = {"fw": "ours", "size": size, "q": q, **viewers(host, n, secs)}
+                after = ours_stats(host)
+                row.update(capture_rates(before, after))
+                row.update({k: after[k] - before[k] for k in ("dropped", "overruns", "overflows", "truncated")})
+                row["rssi"] = after["rssi"]
+                rows.append(row)
+                print(row, flush=True)
     if kib:
         get(host, "/set?size=svga&q=12")
         on = blast(host, kib)
@@ -221,12 +246,12 @@ def reset(port):
 
 
 def table(rows):
-    out = ["| fw | size | q | fps | KB/s | frame B | capture fps | ISR CPU % | ISR cyc/B | bad | max gap s | RSSI |",
-           "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    out = ["| fw | size | q | viewers | failed | fps | KB/s | frame B | capture fps | dropped | overruns | ISR CPU % | ISR cyc/B | bad | max gap s | RSSI |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         if "size" in r:
-            out.append(f"| {r['fw']} | {r['size']} | {r['q']} | {r['fps']} | {r['kB_s']} | {r['avg_frame']} | "
-                       f"{r.get('capture_fps', '')} | {r.get('isr_cpu_pct', '')} | {r.get('isr_cyc_per_byte', '')} | {r['bad']} | {r['max_gap_s']} | {r.get('rssi', '')} |")
+            out.append(f"| {r['fw']} | {r['size']} | {r['q']} | {r.get('viewers', 1)} | {r.get('failed', '')} | {r['fps']} | {r['kB_s']} | {r['avg_frame']} | "
+                       f"{r.get('capture_fps', '')} | {r.get('dropped', '')} | {r.get('overruns', '')} | {r.get('isr_cpu_pct', '')} | {r.get('isr_cyc_per_byte', '')} | {r['bad']} | {r['max_gap_s']} | {r.get('rssi', '')} |")
     for r in rows:
         if "error" in r:
             out.append(f"\n{r['fw']}: {r['error']}")
@@ -243,6 +268,7 @@ def main():
     ap.add_argument("--only", choices=["ours", "cws"])
     ap.add_argument("--sizes", default=",".join(SIZES))
     ap.add_argument("--qualities", default="10,12")
+    ap.add_argument("--viewers", default="1", help="comma-separated counts of clients streaming at once")
     ap.add_argument("--secs", type=float, default=30)
     ap.add_argument("--blast-kib", type=int, default=1024)
     ap.add_argument("--cws", choices=["stock", "drive1x", "both"], default="both")
@@ -253,7 +279,7 @@ def main():
         if a.only in (None, "ours"):
             if a.only is None:
                 flash_ours(a.port)
-            rows += measure_ours(a.host, sizes, qualities, a.secs, a.blast_kib, again)
+            rows += measure_ours(a.host, sizes, qualities, [int(n) for n in a.viewers.split(",")], a.secs, a.blast_kib, again)
         if a.only in (None, "cws"):
             try:
                 for variant in ["stock", "drive1x"] if a.cws == "both" else [a.cws]:
