@@ -277,6 +277,11 @@ async fn stream(socket: &mut TcpSocket<'_>, capture: &Capture) -> Io {
         .await?;
     let mut seen = None;
     loop {
+        // Take the next frame only once the last one is out, so a frame that
+        // fits the send ring is copied in at once and its buffer freed: a
+        // slow viewer skips frames instead of holding the buffers the
+        // capture and the other viewers need.
+        socket.flush().await?;
         let Ok(frame) = with_timeout(FRAME_WAIT, capture.frame(seen)).await else {
             return Ok(());
         };
