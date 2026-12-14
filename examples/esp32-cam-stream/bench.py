@@ -13,11 +13,16 @@ and saved as JSON next to this script under bench-results/.
 
 CameraWebServer is the arduino-esp32 example built for the AI-Thinker pins
 with the Wi-Fi from ~/.config/ull-esp/device.env (ARDUINO_CLI and
-ARDUINO_CONFIG point at an arduino-cli with the esp32 core). Its build lives
-in ~/.local/share/ull-esp/camerawebserver; it is rebuilt only when missing.
+ARDUINO_CONFIG point at an arduino-cli with the esp32 core). --cws picks the
+builds: `stock`, `drive1x` (one added line: OV3660 pad drive 0x302C[7:6] = 1x,
+as this firmware sets it; at 4x the sensor's pixel bus deafens the radio, so
+the stock build does not even see a -84 dBm access point) or `both`. Builds
+live in ~/.local/share/ull-esp/camerawebserver/<variant> and are made only
+when missing. A firmware that does not answer is reset and given three tries,
+then recorded as not answering.
 """
 
-import argparse, io, json, os, re, shutil, socket, subprocess, sys, time, urllib.request
+import argparse, http.client, io, json, os, re, shutil, subprocess, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,26 +44,31 @@ def get(host, path, port=80, timeout=15):
         return r.read()
 
 
-def wait_up(host, path, port=80, secs=60):
-    end = time.time() + secs
-    while time.time() < end:
-        try:
-            return get(host, path, port, timeout=5)
-        except OSError:
-            time.sleep(1)
-    sys.exit(f"{host}:{port}{path} did not answer in {secs} s")
+def wait_up(host, path, reset, secs=60, tries=3):
+    """Waits for `path` to answer, resetting the board between tries."""
+    for _ in range(tries):
+        end = time.time() + secs
+        while time.time() < end:
+            try:
+                return get(host, path, timeout=5)
+            except OSError:
+                time.sleep(1)
+        reset()
+    return None
 
 
 def stream(host, port, path, secs):
     """Reads an MJPEG stream for `secs`; returns rates and decode results."""
-    s = socket.create_connection((host, port), timeout=15)
-    s.sendall(f"GET {path} HTTP/1.1\r\nHost: cam\r\n\r\n".encode())
+    # http.client undoes CameraWebServer's chunked transfer encoding.
+    conn = http.client.HTTPConnection(host, port, timeout=15)
+    conn.request("GET", path)
+    body = conn.getresponse()
     buf, frames, bad, total, gap = b"", [], 0, 0, 0.0
     t0 = last = time.time()
     while time.time() < t0 + secs:
         try:
-            d = s.recv(65536)
-        except socket.timeout:
+            d = body.read1(65536)
+        except (TimeoutError, http.client.HTTPException):
             break
         if not d:
             break
@@ -78,7 +88,7 @@ def stream(host, port, path, secs):
                     ok = False
             bad += not ok
             frames.append(n)
-    s.close()
+    conn.close()
     dt = max(1e-9, time.time() - t0)
     return {
         "fps": round(len(frames) / dt, 2),
@@ -94,8 +104,18 @@ def ours_stats(host):
     text = get(host, "/stats").decode()
     num = lambda key: int(re.search(rf"{key}: (\d+)", text)[1])
     rssi = re.search(r"rssi Some\((-?\d+)\)", text)
-    return {"frames": num("frames"), "overruns": num("overruns"), "overflows": num("overflows"),
-            "truncated": num("truncated"), "rssi": int(rssi[1]) if rssi else None}
+    return {k: num(k) for k in ("frames", "overruns", "overflows", "truncated", "chunks", "isr_cycles")} | {
+        "rssi": int(rssi[1]) if rssi else None, "t": time.time()}
+
+
+def capture_rates(before, after):
+    """Capture fps and the DMA handler's cost from two /stats readings."""
+    dt = after["t"] - before["t"]
+    cycles = after["isr_cycles"] - before["isr_cycles"]
+    words = (after["chunks"] - before["chunks"]) * 1023
+    return {"capture_fps": round((after["frames"] - before["frames"]) / dt, 1),
+            "isr_cpu_pct": round(cycles / dt / 240e6 * 100, 1),
+            "isr_cyc_per_byte": round(cycles / max(1, words), 1)}
 
 
 def blast(host, kib):
@@ -104,17 +124,18 @@ def blast(host, kib):
     return round(n / 1000 / (time.time() - t), 1)
 
 
-def measure_ours(host, sizes, qualities, secs, kib):
-    wait_up(host, "/stats")
+def measure_ours(host, sizes, qualities, secs, kib, reset):
+    if wait_up(host, "/stats", reset) is None:
+        return [{"fw": "ours", "error": "did not answer"}]
     rows = []
     for size in sizes:
         for q in qualities:
             get(host, f"/set?size={size}&q={q}")
             time.sleep(2)
-            before, t = ours_stats(host), time.time()
+            before = ours_stats(host)
             row = {"fw": "ours", "size": size, "q": q, **stream(host, 80, "/stream", secs)}
             after = ours_stats(host)
-            row["capture_fps"] = round((after["frames"] - before["frames"]) / (time.time() - t), 1)
+            row.update(capture_rates(before, after))
             row.update({k: after[k] for k in ("rssi", "overruns", "overflows", "truncated")})
             rows.append(row)
             print(row, flush=True)
@@ -130,15 +151,18 @@ def measure_ours(host, sizes, qualities, secs, kib):
     return rows
 
 
-def measure_cws(host, sizes, qualities, secs):
-    wait_up(host, "/status")
+def measure_cws(host, sizes, qualities, secs, variant, reset):
+    fw = f"cws-{variant}"
+    if wait_up(host, "/status", reset) is None:
+        print(f"{fw} did not answer", flush=True)
+        return [{"fw": fw, "error": "did not answer (no Wi-Fi or camera init failed)"}]
     rows = []
     for size in sizes:
         for q in qualities:
             get(host, f"/control?var=framesize&val={CWS_SIZE[size]}")
             get(host, f"/control?var=quality&val={q}")
             time.sleep(2)
-            row = {"fw": "cws", "size": size, "q": q, **stream(host, 81, "/stream", secs)}
+            row = {"fw": fw, "size": size, "q": q, **stream(host, 81, "/stream", secs)}
             rows.append(row)
             print(row, flush=True)
     return rows
@@ -154,16 +178,17 @@ def flash_ours(port):
     run("espflash", "flash", "--chip", "esp32", "--port", port, "--non-interactive", ELF, cwd=HERE)
 
 
-def build_cws():
-    if (CWS / "build/CameraWebServer.ino.merged.bin").exists():
-        return
+def build_cws(variant):
+    out = CWS / variant
+    if (out / "build/CameraWebServer.ino.merged.bin").exists():
+        return out / "build/CameraWebServer.ino.merged.bin"
     cli = os.environ.get("ARDUINO_CLI", "arduino-cli")
     conf = ["--config-file", os.environ["ARDUINO_CONFIG"]] if "ARDUINO_CONFIG" in os.environ else []
     core = subprocess.run([cli, *conf, "config", "get", "directories.data"], check=True,
                           capture_output=True, text=True).stdout.strip()
     example = next(Path(core).glob("packages/esp32/hardware/esp32/*/libraries/ESP32/examples/Camera/CameraWebServer"))
-    sketch = CWS / "CameraWebServer"
-    shutil.rmtree(CWS, ignore_errors=True)
+    sketch = out / "CameraWebServer"
+    shutil.rmtree(out, ignore_errors=True)
     shutil.copytree(example, sketch)
     env = dict(l.split("=", 1) for l in (Path.home() / ".config/ull-esp/device.env").read_text().splitlines()
                if "=" in l and not l.startswith("#"))
@@ -175,26 +200,36 @@ def build_cws():
     for key in ("ssid", "password"):
         value = env["WIFI_SSID" if key == "ssid" else "WIFI_PASSWORD"].strip().strip('"')
         text = text.replace(f'const char *{key} = "**********";', f'const char *{key} = "{value}";')
+    if variant == "drive1x":
+        anchor = "  sensor_t *s = esp_camera_sensor_get();\n"
+        assert anchor in text
+        text = text.replace(anchor, anchor + "  s->set_reg(s, 0x302c, 0xc0, 0x00);  // OV3660 pad drive 1x\n")
     ino.write_text(text)
     ino.chmod(0o600)
     run(cli, *conf, "compile", "--fqbn", "esp32:esp32:esp32:PSRAM=enabled,PartitionScheme=huge_app,FlashMode=dio",
-        "--output-dir", CWS / "build", sketch)
+        "--output-dir", out / "build", sketch)
+    return out / "build/CameraWebServer.ino.merged.bin"
 
 
-def flash_cws(port):
-    build_cws()
-    run("espflash", "write-bin", "--chip", "esp32", "--port", port, "0x0", CWS / "build/CameraWebServer.ino.merged.bin")
+def flash_cws(port, variant):
+    run("espflash", "write-bin", "--chip", "esp32", "--port", port, "0x0", build_cws(variant))
+    reset(port)
+
+
+def reset(port):
     run("espflash", "reset", "--chip", "esp32", "--port", port)
 
 
 def table(rows):
-    out = ["| fw | size | q | fps | KB/s | frame B | capture fps | bad | max gap s | RSSI |",
-           "|---|---|---|---|---|---|---|---|---|---|"]
+    out = ["| fw | size | q | fps | KB/s | frame B | capture fps | ISR CPU % | ISR cyc/B | bad | max gap s | RSSI |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         if "size" in r:
             out.append(f"| {r['fw']} | {r['size']} | {r['q']} | {r['fps']} | {r['kB_s']} | {r['avg_frame']} | "
-                       f"{r.get('capture_fps', '')} | {r['bad']} | {r['max_gap_s']} | {r.get('rssi', '')} |")
+                       f"{r.get('capture_fps', '')} | {r.get('isr_cpu_pct', '')} | {r.get('isr_cyc_per_byte', '')} | {r['bad']} | {r['max_gap_s']} | {r.get('rssi', '')} |")
     for r in rows:
+        if "error" in r:
+            out.append(f"\n{r['fw']}: {r['error']}")
         if "blast_kB_s_camera_on" in r:
             out.append(f"\nraw TCP (/blast): {r['blast_kB_s_camera_on']} KB/s camera on, "
                        f"{r['blast_kB_s_camera_off']} KB/s camera off, RSSI {r['rssi']} dBm")
@@ -210,19 +245,27 @@ def main():
     ap.add_argument("--qualities", default="10,12")
     ap.add_argument("--secs", type=float, default=30)
     ap.add_argument("--blast-kib", type=int, default=1024)
+    ap.add_argument("--cws", choices=["stock", "drive1x", "both"], default="both")
     a = ap.parse_args()
     sizes, qualities = a.sizes.split(","), [int(q) for q in a.qualities.split(",")]
-    rows = []
-    if a.only in (None, "ours"):
-        if a.only is None:
-            flash_ours(a.port)
-        rows += measure_ours(a.host, sizes, qualities, a.secs, a.blast_kib)
-    if a.only in (None, "cws"):
-        flash_cws(a.port)
-        try:
-            rows += measure_cws(a.host, sizes, qualities, a.secs)
-        finally:
-            flash_ours(a.port)
+    rows, again = [], lambda: reset(a.port)
+    try:
+        if a.only in (None, "ours"):
+            if a.only is None:
+                flash_ours(a.port)
+            rows += measure_ours(a.host, sizes, qualities, a.secs, a.blast_kib, again)
+        if a.only in (None, "cws"):
+            try:
+                for variant in ["stock", "drive1x"] if a.cws == "both" else [a.cws]:
+                    flash_cws(a.port, variant)
+                    rows += measure_cws(a.host, sizes, qualities, a.secs, variant, again)
+            finally:
+                flash_ours(a.port)
+    finally:
+        save(rows)
+
+
+def save(rows):
     results = HERE / "bench-results"
     results.mkdir(exist_ok=True)
     name = results / time.strftime("%Y%m%d-%H%M%S.json")
