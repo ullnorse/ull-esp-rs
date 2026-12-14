@@ -47,6 +47,10 @@
 //! as in [`sample`] into this ring, the owner/length write-back,
 //! `IN_SUC_EOF` and `IN_DSCR_EMPTY`.
 #![allow(unsafe_code)]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "32-bit target: DMA addresses and sizes fit u32; `sample` takes one byte"
+)]
 
 use core::cell::{RefCell, UnsafeCell};
 use core::future::poll_fn;
@@ -86,7 +90,6 @@ const WAITERS: usize = 4;
 /// Table 22.4-3), as espressif/esp32-camera `ll_cam.c` reads JPEG
 /// (`SM_0A00_0B00`). Proven on hardware by valid JPEG frames. Mode 1 (two
 /// samples per word, TRM §22.5.2) was tried: it repeats and drops bytes.
-#[inline(always)]
 const fn sample(word: u32) -> u8 {
     (word >> 16) as u8
 }
@@ -298,7 +301,7 @@ pub struct XclkRateError;
 ///
 /// esp-hal 1.3 derives this divider from a 160 MHz APB (it set 4.0 for
 /// 20 MHz, read back on hardware, giving 10 MHz), so it is written here:
-/// HS timers count APB_CLK, 80 MHz (TRM v5.9 §28.2.2), and
+/// HS timers count `APB_CLK`, 80 MHz (TRM v5.9 §28.2.2), and
 /// `f = APB / (div_num / 256) / 2^duty_res`, `div_num` 1.0..=1023.996.
 ///
 /// # Errors

@@ -50,9 +50,9 @@ impl Default for Config {
 /// both.
 #[derive(Debug)]
 pub enum Sensor {
-    /// OmniVision OV2640, 2 MP.
+    /// `OmniVision` OV2640, 2 MP.
     Ov2640(Ov2640<Bus>),
-    /// OmniVision OV3660, 3 MP.
+    /// `OmniVision` OV3660, 3 MP.
     Ov3660(Ov3660<Bus>),
 }
 
@@ -248,6 +248,11 @@ impl CameraParts {
     /// Powers the sensor, starts XVCLK, finds and configures the sensor and
     /// starts capturing into three PSRAM frame buffers of `frame_bytes`
     /// each. A JPEG frame larger than `frame_bytes` is dropped.
+    ///
+    /// # Errors
+    ///
+    /// An XVCLK, SCCB or sensor error, or [`BoardError::FrameSize`] if the
+    /// OV2640 lacks `config.size`.
     pub async fn start(self, config: &Config, frame_bytes: usize) -> Result<Camera, BoardError> {
         let pwdn = Output::new(self.pwdn, Level::Low, OutputConfig::default());
         camera::start_xclk(self.ledc, self.xclk, XCLK_DRIVE, XCLK)?;
@@ -289,6 +294,7 @@ impl CameraParts {
 
 /// A zeroed buffer in PSRAM, kept for the life of the program. Needs the
 /// PSRAM heap [`crate::Board`] sets up.
+#[must_use]
 pub fn psram_buffer(bytes: usize) -> &'static mut [u8] {
     let mut buffer = Vec::with_capacity_in(bytes, ExternalMemory);
     buffer.resize(bytes, 0);
