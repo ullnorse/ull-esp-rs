@@ -2,81 +2,101 @@
 //! a circular DMA ring in internal RAM, and JPEG frames assembled into
 //! frame buffers anywhere in memory (PSRAM on the ESP32-CAM).
 //!
-//! # Why not zero-copy
+//! # Why one copy
 //!
 //! The ESP32 DMA engine reaches internal SRAM only (TRM v5.9 §2.2, §2.3.1:
-//! "328 KB DMA address space"), so it cannot write a frame into PSRAM. In
-//! camera mode each 8-bit sample also lands in a padded FIFO slot
-//! (TRM §22.4.5 Table 22.4-3, `I2S_RX_FIFO_MOD`). One CPU pass per byte is
-//! unavoidable; this module makes it the only one. The interrupt handler
-//! unpacks each finished DMA chunk with word loads, tracks the JPEG markers
-//! in the same loop and stores whole words into the frame buffer. Nothing
-//! else touches the pixels until the network stack copies them into its
-//! send buffer.
+//! "328 KB DMA address space"), so it cannot write a frame into PSRAM, and
+//! in camera mode each 8-bit sample lands in a padded FIFO slot
+//! ([`sample`]). The interrupt handler therefore unpacks every finished
+//! DMA chunk and copies the bytes from JPEG SOI to EOI into a frame buffer
+//! (`ull_esp_core::camera::Framer`). Nothing else touches the pixels until
+//! the network stack copies them into its send buffer.
 //!
 //! # Data path
 //!
-//! - `RING` descriptors of `CHUNK` bytes form a circle (TRM §2.3.2
-//!   descriptor layout). `I2S_RXEOF_NUM` is one chunk, so the DMA raises
-//!   `IN_SUC_EOF` once per chunk (TRM §22.6.2) and records which descriptor
-//!   it was in `I2S_IN_EOF_DES_ADDR`.
-//! - The handler drains every descriptor up to that one, so coalesced
-//!   interrupts lose nothing.
-//! - A frame starts at JPEG SOI (`FF D8`) and ends at EOI (`FF D9`). JPEG
-//!   stuffs every `FF` in entropy data with `00` (ITU T.81 §B.1.1.5), so
-//!   neither pair can occur inside a frame.
+//! - [`RING`] descriptors of [`CHUNK`] bytes form a circle (TRM §2.3.2).
+//!   `I2S_RXEOF_NUM` is one chunk, so the DMA raises `IN_SUC_EOF` once per
+//!   chunk (TRM §22.6.2). On every finished in-link descriptor the DMA clears
+//!   `owner` and writes `eof` and `length` (read back on hardware:
+//!   `0x80000FFC` becomes `0x40FFCFFC`).
+//! - The handler drains descriptors in ring order while their `owner` bit is
+//!   clear and gives each back to the DMA. `I2S_CHECK_OWNER` makes the DMA
+//!   stop at a descriptor not yet given back instead of overwriting it; the
+//!   handler counts that as an overrun and restarts the receiver.
 //! - VSYNC gates capture in hardware: data is taken only while `V_SYNC`,
 //!   `H_SYNC` and `H_ENABLE` are high (TRM §22.5.2), so blanking never reaches
 //!   the ring.
-//! - Three frame buffers rotate as a triple buffer. The handler always has
-//!   one to fill, one holds the newest finished frame, and the reader holds
-//!   the third. A newer frame replaces an unread one (latest-frame
-//!   semantics), so a slow reader drops frames, never the camera.
+//! - Three frame buffers rotate (`ull_esp_core::camera::Slots`): the handler
+//!   fills one, the newest finished frame waits in another, and any number of
+//!   [`Frame`] readers share it. A slow reader costs frames, never the
+//!   capture.
+//!
+//! # Concurrency
+//!
+//! The handler owns the ring and the framer ([`IsrOwned`]); thread code
+//! touches them only inside a critical section, which on the ESP32 masks
+//! interrupt levels 1 to 3 (esp-sync `rsil 3`), the handler's included. The
+//! buffer table is shared under the same lock but only for a few
+//! instructions per frame, so the per-byte loop never blocks other
+//! interrupts beyond its own priority.
 //!
 //! # Emulation
 //!
 //! The descriptor format, register sequence and sample layout here are the
 //! whole hardware contract. An emulator needs I2S0 camera mode feeding words
-//! with the byte at bits 23:16 into this ring, plus `IN_SUC_EOF` and
-//! `IN_EOF_DES_ADDR`.
+//! as in [`sample`] into this ring, the owner/length write-back,
+//! `IN_SUC_EOF` and `IN_DSCR_EMPTY`.
 #![allow(unsafe_code)]
 
-use core::cell::RefCell;
+use core::cell::{RefCell, UnsafeCell};
 use core::future::poll_fn;
+use core::marker::PhantomData;
+use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{Ordering, fence};
 use core::task::Poll;
 
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
-use embassy_sync::waitqueue::AtomicWaker;
-use esp_hal::gpio::DriveMode;
+use embassy_sync::waitqueue::MultiWakerRegistration;
 use esp_hal::gpio::interconnect::PeripheralInput;
-use esp_hal::gpio::interconnect::PeripheralOutput;
-use esp_hal::gpio::{InputSignal, Level};
+use esp_hal::gpio::{
+    DriveMode, DriveStrength, InputSignal, Level, Output, OutputConfig, OutputPin,
+};
 use esp_hal::interrupt::{InterruptHandler, Priority};
 use esp_hal::ledc::channel::{self, ChannelIFace};
 use esp_hal::ledc::timer::{self, TimerIFace};
 use esp_hal::ledc::{HighSpeed, Ledc};
 use esp_hal::peripherals::{DMA_I2S0, DPORT, I2S0, Interrupt, LEDC};
 use esp_hal::time::Rate;
-use static_cell::ConstStaticCell;
+use esp_hal::xtensa_lx::timer::get_cycle_count;
+use ull_esp_core::camera::{Framer, Slots};
 
 /// Bytes per DMA descriptor: the largest word-aligned size the 12-bit
 /// `size` field holds (TRM §2.3.2).
 pub const CHUNK: usize = 4092;
-/// Descriptors in the ring. At 4 DMA bytes per camera byte (see
-/// [`SAMPLE_SHIFT`]) the ring holds `RING * CHUNK / 4` camera bytes, the
-/// handler's latency budget.
+/// Descriptors in the ring: `RING * CHUNK / 4` camera bytes (8 KiB) of
+/// slack for the handler.
 pub const RING: usize = 8;
-/// The camera byte's position in each 32-bit FIFO word with
-/// `I2S_RX_FIFO_MOD = 3` (32-bit single channel, TRM Table 22.4-3).
-/// UNVERIFIED in the TRM, which does not show the camera-mode layout:
-/// espressif/esp32-camera `ll_cam.c` reads `sample1` at bits 23:16; proven
-/// on hardware by valid JPEG frames.
-pub const SAMPLE_SHIFT: u32 = 16;
+/// Frame buffers.
+pub const FRAMES: usize = 3;
+/// Readers that can wait for a frame at once; more are woken in turns.
+const WAITERS: usize = 4;
+
+/// The camera byte in a 32-bit DMA word, at bits 23:16 with
+/// `I2S_RX_FIFO_MOD` = 3 (32-bit single channel, one sample per word, TRM
+/// Table 22.4-3), as espressif/esp32-camera `ll_cam.c` reads JPEG
+/// (`SM_0A00_0B00`). Proven on hardware by valid JPEG frames. Mode 1 (two
+/// samples per word, TRM §22.5.2) was tried: it repeats and drops bytes.
+#[inline(always)]
+const fn sample(word: u32) -> u8 {
+    (word >> 16) as u8
+}
 
 const WORDS: usize = CHUNK / 4;
-/// `owner` (bit 31) set: the DMA may use the descriptor (TRM §2.3.2 DW0).
+/// DW0 `owner` (bit 31): the DMA may use the descriptor (TRM §2.3.2).
 const OWNER_DMA: u32 = 1 << 31;
+/// DW0 `length` (bits 23:12): bytes the DMA wrote (TRM §2.3.2).
+const LENGTH_SHIFT: u32 = 12;
+const LENGTH_MASK: u32 = 0xFFF;
 
 /// One linked-list descriptor (TRM §2.3.2): `DW0` owner\[31\], eof\[30\],
 /// length\[23:12\], size\[11:0\]; `DW1` buffer address; `DW2` next
@@ -88,12 +108,22 @@ struct Descriptor {
     next: u32,
 }
 
+/// The DMA ring. `.bss` is internal DRAM, which the DMA reaches. The DMA
+/// writes it behind the compiler's back, so it is only touched through raw
+/// pointers and volatile accesses, never through a reference.
+#[repr(C)]
 struct Ring {
     descriptors: [Descriptor; RING],
     buffers: [[u32; WORDS]; RING],
 }
 
-static RING_MEM: ConstStaticCell<Ring> = ConstStaticCell::new(Ring {
+struct DmaRing(UnsafeCell<Ring>);
+
+// SAFETY: accessed only through raw pointers by the handler or under a
+// critical section (see `IsrOwned`), and by the DMA.
+unsafe impl Sync for DmaRing {}
+
+static RING_MEM: DmaRing = DmaRing(UnsafeCell::new(Ring {
     descriptors: [const {
         Descriptor {
             dw0: 0,
@@ -102,59 +132,111 @@ static RING_MEM: ConstStaticCell<Ring> = ConstStaticCell::new(Ring {
         }
     }; RING],
     buffers: [[0; WORDS]; RING],
-});
+}));
 
-/// A frame buffer handed to the capture by address. The capture writes only
-/// the buffer it fills; the reader reads only the one it holds.
+/// A frame buffer by address and length. Who may touch it is decided by
+/// `Slots`, which changes only under the lock.
 #[derive(Clone, Copy)]
-struct Slot {
+struct Buffer {
     ptr: *mut u8,
-    cap: usize,
+    len: usize,
 }
 
-// SAFETY: a `Slot` is an address and a length. Who may touch the memory is
-// decided by the triple-buffer indices, which only change under the lock.
-unsafe impl Send for Slot {}
-
-/// Capture counters, all since [`Camera::start`].
+/// Capture counters since [`Camera::new`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Stats {
-    /// Frames completed (EOI seen).
+    /// Frames published to readers.
     pub frames: u32,
-    /// Completed frames replaced before anyone read them.
+    /// Published frames no reader took before a newer one.
     pub replaced: u32,
+    /// Finished frames thrown away because readers held every other buffer.
+    pub dropped: u32,
     /// Frames dropped because they outgrew a frame buffer.
     pub overflows: u32,
+    /// Frames dropped because a new SOI came before their EOI.
+    pub truncated: u32,
+    /// Times the DMA caught up with the handler; the frame in flight is lost.
+    pub overruns: u32,
     /// DMA chunks drained.
     pub chunks: u32,
-    /// Length of the last completed frame.
+    /// Length of the newest frame.
     pub last_len: u32,
+    /// CPU cycles spent in the interrupt handler (wrapping).
+    pub isr_cycles: u32,
+    /// Most cycles one interrupt took.
+    pub isr_max: u32,
 }
 
-struct Inner {
-    ring: &'static mut Ring,
+/// What only the interrupt handler touches.
+struct Isr {
     /// Descriptor the handler drains next.
     next: usize,
-    frames: Frames,
+    framer: Framer,
+    /// Buffer being filled, copied from `Shared` at every switch.
+    fill: Buffer,
+    overruns: u32,
+    chunks: u32,
+    cycles: u32,
+    max_cycles: u32,
 }
 
-/// JPEG framing and the triple buffer.
-struct Frames {
-    slots: [Slot; 3],
-    /// Slot being filled, newest finished `(slot, len)`, slot held by the
-    /// reader.
-    filling: usize,
-    ready: Option<(usize, usize, u32)>,
-    reading: Option<usize>,
-    in_frame: bool,
-    prev: u8,
-    pos: usize,
-    stats: Stats,
+/// Interrupt-owned state. The handler runs at [`Priority::Priority1`] on the
+/// core that bound it; a critical section on that core masks it, and
+/// [`Camera`] is not `Send`, so its methods run there.
+struct IsrOwned<T>(UnsafeCell<T>);
+
+// SAFETY: see `get`.
+unsafe impl<T: Send> Sync for IsrOwned<T> {}
+
+impl<T> IsrOwned<T> {
+    /// # Safety
+    ///
+    /// Call only from the I2S0 handler, or inside a critical section taken
+    /// on the core the handler is bound to, and let the reference go before
+    /// returning from either. Then no two of these references live at once.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn get(&self) -> &mut T {
+        // SAFETY: the caller upholds the contract above.
+        unsafe { &mut *self.0.get() }
+    }
 }
 
-static STATE: CriticalSectionMutex<RefCell<Option<Inner>>> =
-    CriticalSectionMutex::new(RefCell::new(None));
-static FRAME_READY: AtomicWaker = AtomicWaker::new();
+// SAFETY: the raw pointer in `fill` names a buffer `Slots` gives the
+// handler alone; the value never leaves the static.
+unsafe impl Send for Isr {}
+
+static ISR: IsrOwned<Isr> = IsrOwned(UnsafeCell::new(Isr {
+    next: 0,
+    framer: Framer::new(),
+    fill: Buffer {
+        ptr: core::ptr::null_mut(),
+        len: 0,
+    },
+    overruns: 0,
+    chunks: 0,
+    cycles: 0,
+    max_cycles: 0,
+}));
+
+/// State the handler and readers share under the lock.
+struct Shared {
+    slots: Slots<FRAMES>,
+    buffers: [Buffer; FRAMES],
+    waiters: MultiWakerRegistration<WAITERS>,
+}
+
+// SAFETY: as `Isr`: the pointers are handed out only as `Slots` allows.
+unsafe impl Send for Shared {}
+
+static SHARED: CriticalSectionMutex<RefCell<Shared>> =
+    CriticalSectionMutex::new(RefCell::new(Shared {
+        slots: Slots::new(),
+        buffers: [Buffer {
+            ptr: core::ptr::null_mut(),
+            len: 0,
+        }; FRAMES],
+        waiters: MultiWakerRegistration::new(),
+    }));
 
 /// The camera's parallel bus. VSYNC must be high while a frame is sent;
 /// set `invert_vsync` for a sensor whose VSYNC is low during data
@@ -173,17 +255,22 @@ pub struct Pins<D, P, H, V> {
 }
 
 /// I2S0 camera capture. Owns I2S0 and its DMA; frames come out through
-/// [`Camera::frame`].
+/// [`Camera::frame`]. Dropping it stops the capture.
+///
+/// Not `Send`: its critical sections must mask the handler, which is bound
+/// to the core that called [`Camera::new`].
 pub struct Camera {
     _i2s: I2S0<'static>,
     _dma: DMA_I2S0<'static>,
+    _core: PhantomData<*const ()>,
 }
 
-/// A finished JPEG frame, held until dropped. While it is held the capture
-/// keeps running into the other two buffers.
+/// A finished JPEG frame, shared with other readers of the same frame and
+/// held until dropped. The capture keeps running into the other buffers.
 pub struct Frame<'a> {
     data: &'a [u8],
-    /// Capture sequence number; gaps are frames nobody read.
+    slot: usize,
+    /// Capture sequence number; gaps are frames this reader did not get.
     pub sequence: u32,
 }
 
@@ -196,12 +283,8 @@ impl core::ops::Deref for Frame<'_> {
 
 impl Drop for Frame<'_> {
     fn drop(&mut self) {
-        with_state(|inner| inner.frames.reading = None);
+        SHARED.lock(|shared| shared.borrow_mut().slots.release(self.slot));
     }
-}
-
-fn with_state<R>(f: impl FnOnce(&mut Inner) -> R) -> R {
-    STATE.lock(|cell| f(cell.borrow_mut().as_mut().expect("camera not started")))
 }
 
 /// `rate` is not `APB / 2 / divider` with a divider the LEDC can hold.
@@ -210,12 +293,12 @@ fn with_state<R>(f: impl FnOnce(&mut Inner) -> R) -> R {
 pub struct XclkRateError;
 
 /// Drives a sensor clock (XVCLK) at `rate` on `pin` from LEDC high-speed
-/// timer 0 and channel 0: 1-bit duty (50 %), APB source. Both keep running
-/// after this returns.
+/// timer 0 and channel 0: 1-bit duty (50 %), APB source, the pad at `drive`.
+/// Both keep running after this returns.
 ///
 /// esp-hal 1.3 derives this divider from a 160 MHz APB (it set 4.0 for
 /// 20 MHz, read back on hardware, giving 10 MHz), so it is written here:
-/// HS timers count APB_CLK, 80 MHz (TRM v5.9 §14.2.2), and
+/// HS timers count APB_CLK, 80 MHz (TRM v5.9 §28.2.2), and
 /// `f = APB / (div_num / 256) / 2^duty_res`, `div_num` 1.0..=1023.996.
 ///
 /// # Errors
@@ -223,14 +306,16 @@ pub struct XclkRateError;
 /// [`XclkRateError`] if `rate` is above 40 MHz or below ~39 kHz.
 pub fn start_xclk(
     ledc: LEDC<'static>,
-    pin: impl PeripheralOutput<'static>,
+    pin: impl OutputPin + 'static,
+    drive: DriveStrength,
     rate: Rate,
 ) -> Result<(), XclkRateError> {
     const APB_HZ: u64 = 80_000_000;
     let divider = (APB_HZ << 8) / (u64::from(rate.as_hz()) * 2);
-    if !(256..=0x3FFFF).contains(&divider) {
-        return Err(XclkRateError);
-    }
+    let divider = u32::try_from(divider)
+        .ok()
+        .filter(|d| (256..=0x3FFFF).contains(d))
+        .ok_or(XclkRateError)?;
     let ledc = Ledc::new(ledc);
     let mut timer = ledc.timer::<HighSpeed>(timer::Number::Timer0);
     let config = timer::config::Config {
@@ -243,8 +328,13 @@ pub fn start_xclk(
     LEDC::regs()
         .hstimer(0)
         .conf()
-        .modify(|_, w| unsafe { w.div_num().bits(divider as u32) });
-    let mut channel = ledc.channel(channel::Number::Channel0, pin);
+        .modify(|_, w| unsafe { w.div_num().bits(divider) });
+    let pad = Output::new(
+        pin,
+        Level::Low,
+        OutputConfig::default().with_drive_strength(drive),
+    );
+    let mut channel = ledc.channel(channel::Number::Channel0, pad.into_peripheral_output());
     let config = channel::config::Config {
         timer: &timer,
         duty_pct: 50,
@@ -253,18 +343,29 @@ pub fn start_xclk(
     channel.configure(config).map_err(|_| XclkRateError)
 }
 
+/// Stops or resumes the clock [`start_xclk`] started (`LEDC_TIMER0_PAUSE`,
+/// TRM v5.9 Register 28.11 `LEDC_HSTIMERx_CONF_REG` bit 23); the pin holds
+/// its level while paused.
+pub fn pause_xclk(paused: bool) {
+    LEDC::regs()
+        .hstimer(0)
+        .conf()
+        .modify(|_, w| w.pause().bit(paused));
+}
+
 impl Camera {
     /// Routes the pins, enables and configures I2S0 for 8-bit camera slave
-    /// receive, and builds the DMA ring. Capture starts with
+    /// receive and installs the interrupt handler. Capture starts with
     /// [`Self::start`].
     ///
     /// Each of `frames` must hold the largest JPEG frame expected; a larger
     /// one is dropped and counted in [`Stats::overflows`].
+    #[must_use]
     pub fn new<'d, D, P, H, V>(
         i2s: I2S0<'static>,
         dma: DMA_I2S0<'static>,
         pins: Pins<D, P, H, V>,
-        frames: [&'static mut [u8]; 3],
+        frames: [&'static mut [u8]; FRAMES],
     ) -> Self
     where
         D: PeripheralInput<'d>,
@@ -301,100 +402,97 @@ impl Camera {
             .modify(|_, w| w.i2s0_clk_en().set_bit());
         dport.perip_rst_en().modify(|_, w| w.i2s0_rst().clear_bit());
 
-        let ring = RING_MEM.take();
-        let base = (&raw const ring.descriptors[0]) as u32;
-        for (i, d) in ring.descriptors.iter_mut().enumerate() {
-            d.dw0 = OWNER_DMA | CHUNK as u32;
-            d.buffer = ring.buffers[i].as_ptr() as u32;
-            d.next = base + (((i + 1) % RING) * size_of::<Descriptor>()) as u32;
-        }
-
-        let slots = frames.map(|f| Slot {
+        let buffers = frames.map(|f| Buffer {
             ptr: f.as_mut_ptr(),
-            cap: f.len(),
+            len: f.len(),
         });
-        STATE.lock(|cell| {
-            *cell.borrow_mut() = Some(Inner {
-                ring,
-                next: 0,
-                frames: Frames {
-                    slots,
-                    filling: 0,
-                    ready: None,
-                    reading: None,
-                    in_frame: false,
-                    prev: 0,
-                    pos: 0,
-                    stats: Stats::default(),
-                },
-            })
+        SHARED.lock(|shared| {
+            let mut shared = shared.borrow_mut();
+            shared.buffers = buffers;
+            shared.slots = Slots::new();
         });
         configure();
         esp_hal::interrupt::bind_handler(
             Interrupt::I2S0,
-            InterruptHandler::new(i2s0_handler, Priority::Priority3),
+            InterruptHandler::new(i2s0_handler, Priority::Priority1),
         );
         Self {
             _i2s: i2s,
             _dma: dma,
+            _core: PhantomData,
         }
     }
 
     /// Resets the I2S receiver and DMA and starts capturing into the ring
-    /// (TRM §22.6.1: reset, configure the DMA, then `I2S_RX_START`).
-    pub fn start(&mut self) {
-        let i2s = I2S0::regs();
-        let base = with_state(|inner| {
-            inner.next = 0;
-            inner.frames.in_frame = false;
-            inner.frames.stats = Stats::default();
-            (&raw const inner.ring.descriptors[0]) as u32
+    /// (TRM §22.6.1: reset, configure the DMA, then `I2S_RX_START`). Frames
+    /// already finished stay readable.
+    pub fn start(&self) {
+        SHARED.lock(|shared| {
+            // SAFETY: `lock` holds a critical section on the handler's core.
+            let isr = unsafe { ISR.get() };
+            let shared = shared.borrow();
+            isr.fill = shared.buffers[shared.slots.filling()];
+            restart(isr);
         });
-        stop();
-        reset();
-        // SAFETY: field widths per TRM Register 22.x: RXEOF_NUM is 32 bits of
-        // words, INLINK_ADDR the low 20 bits of the descriptor address.
-        i2s.rxeof_num()
-            .write(|w| unsafe { w.rx_eof_num().bits(WORDS as u32) });
-        i2s.in_link()
-            .modify(|_, w| unsafe { w.inlink_addr().bits(base & 0xF_FFFF) });
-        i2s.int_clr().write(|w| w.in_suc_eof().clear_bit_by_one());
-        i2s.int_ena().modify(|_, w| w.in_suc_eof().set_bit());
-        i2s.in_link().modify(|_, w| w.inlink_start().set_bit());
-        i2s.conf().modify(|_, w| w.rx_start().set_bit());
     }
 
     /// Stops capturing. A frame in flight is lost.
-    pub fn stop(&mut self) {
+    pub fn stop(&self) {
         stop();
     }
 
-    /// Waits for a frame newer than the last one returned and holds it.
-    pub async fn frame(&mut self) -> Frame<'_> {
+    /// Waits for the newest frame unless it is the one numbered `seen` (the
+    /// last one this reader got, `None` for any) and holds it.
+    pub async fn frame(&self, seen: Option<u32>) -> Frame<'_> {
         poll_fn(|cx| {
-            FRAME_READY.register(cx.waker());
-            let taken = with_state(|inner| {
-                let frames = &mut inner.frames;
-                let (slot, len, sequence) = frames.ready.take()?;
-                frames.reading = Some(slot);
-                Some((frames.slots[slot], len, sequence))
-            });
-            match taken {
-                // SAFETY: the slot is the reader's until `Frame` drops; the
-                // handler writes only `filling`, never `reading`.
-                Some((slot, len, sequence)) => Poll::Ready(Frame {
-                    data: unsafe { core::slice::from_raw_parts(slot.ptr, len) },
-                    sequence,
-                }),
-                None => Poll::Pending,
-            }
+            SHARED.lock(|shared| {
+                let mut shared = shared.borrow_mut();
+                let Some(finished) = shared.slots.take(seen) else {
+                    shared.waiters.register(cx.waker());
+                    return Poll::Pending;
+                };
+                let buffer = shared.buffers[finished.slot];
+                // SAFETY: `Slots` gives this slot to readers only, until the
+                // `Frame` releases it; the handler fills another one.
+                let data = unsafe { core::slice::from_raw_parts(buffer.ptr, finished.len) };
+                Poll::Ready(Frame {
+                    data,
+                    slot: finished.slot,
+                    sequence: finished.sequence,
+                })
+            })
         })
         .await
     }
 
     /// Capture counters.
+    #[must_use]
     pub fn stats(&self) -> Stats {
-        with_state(|inner| inner.frames.stats)
+        SHARED.lock(|shared| {
+            // SAFETY: `lock` holds a critical section on the handler's core.
+            let isr = unsafe { ISR.get() };
+            let shared = shared.borrow();
+            let slots = &shared.slots;
+            Stats {
+                frames: slots.latest().map_or(0, |f| f.sequence),
+                replaced: slots.replaced,
+                dropped: slots.dropped,
+                overflows: isr.framer.overflows,
+                truncated: isr.framer.truncated,
+                overruns: isr.overruns,
+                chunks: isr.chunks,
+                last_len: slots.latest().map_or(0, |f| f.len as u32),
+                isr_cycles: isr.cycles,
+                isr_max: isr.max_cycles,
+            }
+        })
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        stop();
+        esp_hal::interrupt::disable(esp_hal::system::Cpu::current(), Interrupt::I2S0);
     }
 }
 
@@ -404,8 +502,7 @@ fn connect<'d>(signal: InputSignal, pin: impl PeripheralInput<'d>, invert: bool)
     signal.connect_to(&pin.with_input_inverter(invert));
 }
 
-/// Camera slave receive, after TRM §22.5.2 and espressif/esp32-camera
-/// `ll_cam_config`.
+/// Camera slave receive, after TRM §22.5.2.
 fn configure() {
     let i2s = I2S0::regs();
     reset();
@@ -421,15 +518,13 @@ fn configure() {
         .modify(|_, w| w.lcd_en().set_bit().camera_en().set_bit());
     // SAFETY (all `bits` below): values inside each field's width.
     // fI2S = 160 MHz PLL_F160M / 2 = 80 MHz (TRM §22.3); slave mode needs
-    // fI2S >= 8 * PCLK, so PCLK up to 10 MHz.
+    // fI2S >= 8 * PCLK (TRM §22.3 notice), so PCLK up to 10 MHz.
     i2s.clkm_conf().modify(|_, w| unsafe {
         w.clka_ena().clear_bit();
         w.clkm_div_a().bits(0);
         w.clkm_div_b().bits(0);
         w.clkm_div_num().bits(2)
     });
-    // RX_FIFO_MOD 3: 32-bit single channel, one sample per word (TRM Table
-    // 22.4-3). esp32-camera uses it for JPEG ("SM_0A00_0B00").
     i2s.fifo_conf().modify(|_, w| unsafe {
         w.dscr_en().set_bit();
         w.rx_fifo_mod().bits(3);
@@ -440,6 +535,9 @@ fn configure() {
     i2s.sample_rate_conf()
         .modify(|_, w| unsafe { w.rx_bits_mod().bits(0) });
     i2s.timing().write(|w| w.rx_dsync_sw().set_bit());
+    // Stop at a descriptor the handler has not given back (TRM Register
+    // 22.24 `I2S_CHECK_OWNER`) instead of overwriting it.
+    i2s.lc_conf().modify(|_, w| w.check_owner().set_bit());
 }
 
 fn reset() {
@@ -457,107 +555,112 @@ fn reset() {
             .set_bit()
     });
     i2s.lc_conf().modify(|_, w| {
-        w.in_rst()
-            .clear_bit()
-            .ahbm_fifo_rst()
-            .clear_bit()
-            .ahbm_rst()
-            .clear_bit()
+        w.in_rst().clear_bit();
+        w.ahbm_fifo_rst().clear_bit();
+        w.ahbm_rst().clear_bit()
     });
 }
 
 fn stop() {
     let i2s = I2S0::regs();
     i2s.conf().modify(|_, w| w.rx_start().clear_bit());
-    i2s.int_ena().modify(|_, w| w.in_suc_eof().clear_bit());
+    i2s.int_ena().write(|w| w);
     i2s.in_link().modify(|_, w| w.inlink_stop().set_bit());
+}
+
+/// Stops the receiver, gives every descriptor to the DMA and starts again
+/// from the first. Only with `isr` borrowed as `IsrOwned` requires.
+fn restart(isr: &mut Isr) {
+    stop();
+    reset();
+    let ring = RING_MEM.0.get();
+    // SAFETY: the DMA is stopped and reset, and `isr` proves the handler is
+    // not running; the pointers stay inside the static.
+    let base = unsafe {
+        for i in 0..RING {
+            let next = addr_of!((*ring).descriptors[(i + 1) % RING]);
+            addr_of_mut!((*ring).descriptors[i]).write_volatile(Descriptor {
+                dw0: OWNER_DMA | CHUNK as u32,
+                buffer: addr_of!((*ring).buffers[i]) as u32,
+                next: next as u32,
+            });
+        }
+        addr_of!((*ring).descriptors[0]) as u32
+    };
+    isr.next = 0;
+    isr.framer.reset();
+    // The descriptors must be in memory before the DMA reads them.
+    fence(Ordering::SeqCst);
+    let i2s = I2S0::regs();
+    // SAFETY: field widths per TRM Registers 22.10 and 22.14: RXEOF_NUM is 32 bits of
+    // words, INLINK_ADDR the low 20 bits of the descriptor address.
+    i2s.rxeof_num()
+        .write(|w| unsafe { w.rx_eof_num().bits(WORDS as u32) });
+    i2s.in_link()
+        .modify(|_, w| unsafe { w.inlink_addr().bits(base & 0xF_FFFF) });
+    i2s.int_clr().write(|w| {
+        w.in_suc_eof().clear_bit_by_one();
+        w.in_dscr_empty().clear_bit_by_one();
+        w.in_dscr_err().clear_bit_by_one()
+    });
+    i2s.int_ena().write(|w| {
+        w.in_suc_eof().set_bit();
+        w.in_dscr_empty().set_bit();
+        w.in_dscr_err().set_bit()
+    });
+    i2s.in_link().modify(|_, w| w.inlink_start().set_bit());
+    i2s.conf().modify(|_, w| w.rx_start().set_bit());
 }
 
 #[esp_hal::ram]
 extern "C" fn i2s0_handler() {
+    let start = get_cycle_count();
     let i2s = I2S0::regs();
-    i2s.int_clr().write(|w| w.in_suc_eof().clear_bit_by_one());
-    let eof_addr = i2s.in_eof_des_addr().read().bits();
-    fence(Ordering::Acquire);
-    let woke = STATE.lock(|cell| {
-        let mut cell = cell.borrow_mut();
-        let Some(inner) = cell.as_mut() else {
-            return false;
-        };
-        let base = (&raw const inner.ring.descriptors[0]) as u32;
-        let last = (eof_addr.wrapping_sub(base) as usize / size_of::<Descriptor>()) % RING;
-        // Chunks finished since the last call: `next..=last` around the ring.
-        // Zero when this interrupt was raised again for a chunk already
-        // drained.
-        let pending = (last + 1 + RING - inner.next) % RING;
-        let before = inner.frames.stats.frames;
-        for _ in 0..pending {
-            let i = inner.next;
-            inner.next = (i + 1) % RING;
-            inner.frames.drain(&inner.ring.buffers[i]);
+    let status = i2s.int_st().read();
+    i2s.int_clr().write(|w| unsafe { w.bits(status.bits()) });
+    // SAFETY: this is the handler.
+    let isr = unsafe { ISR.get() };
+    let ring = RING_MEM.0.get();
+    loop {
+        // SAFETY: `next < RING`; the DMA has finished with a descriptor
+        // whose owner bit is clear and leaves it alone until it is set.
+        let descriptor = unsafe { addr_of_mut!((*ring).descriptors[isr.next].dw0) };
+        let dw0 = unsafe { descriptor.read_volatile() };
+        if dw0 & OWNER_DMA != 0 {
+            break;
         }
-        inner.frames.stats.frames != before
-    });
-    if woke {
-        FRAME_READY.wake();
+        fence(Ordering::Acquire);
+        let words = (((dw0 >> LENGTH_SHIFT) & LENGTH_MASK) as usize / 4).min(WORDS);
+        let buffer = unsafe { addr_of!((*ring).buffers[isr.next]).cast::<u32>() };
+        // SAFETY: `i < words <= WORDS`, inside the chunk the DMA released.
+        let mut bytes = (0..words).map(|i| sample(unsafe { buffer.add(i).read_volatile() }));
+        // SAFETY: `Slots` gives `fill` to the handler alone.
+        let mut out = unsafe { core::slice::from_raw_parts_mut(isr.fill.ptr, isr.fill.len) };
+        while let Some(len) = isr.framer.feed(&mut bytes, out) {
+            isr.fill = publish(len);
+            out = unsafe { core::slice::from_raw_parts_mut(isr.fill.ptr, isr.fill.len) };
+        }
+        fence(Ordering::Release);
+        unsafe { descriptor.write_volatile(OWNER_DMA | CHUNK as u32) };
+        isr.next = (isr.next + 1) % RING;
+        isr.chunks = isr.chunks.wrapping_add(1);
     }
+    if status.in_dscr_empty().bit_is_set() || status.in_dscr_err().bit_is_set() {
+        isr.overruns += 1;
+        restart(isr);
+    }
+    let cycles = get_cycle_count().wrapping_sub(start);
+    isr.cycles = isr.cycles.wrapping_add(cycles);
+    isr.max_cycles = isr.max_cycles.max(cycles);
 }
 
-impl Frames {
-    /// Unpacks one finished chunk into the frame being filled, finding SOI
-    /// and EOI on the way.
-    #[inline(always)]
-    fn drain(&mut self, words: &[u32; WORDS]) {
-        self.stats.chunks += 1;
-        let mut slot = self.slots[self.filling];
-        let (mut in_frame, mut prev, mut pos) = (self.in_frame, self.prev, self.pos);
-        for &word in words.iter() {
-            let byte = (word >> SAMPLE_SHIFT) as u8;
-            if in_frame {
-                if pos < slot.cap {
-                    // SAFETY: `pos < cap` and the slot is the one being
-                    // filled, which only this handler touches.
-                    unsafe { slot.ptr.add(pos).write(byte) };
-                    pos += 1;
-                    if prev == 0xFF && byte == 0xD9 {
-                        self.finish(pos);
-                        slot = self.slots[self.filling];
-                        in_frame = false;
-                    }
-                } else {
-                    self.stats.overflows += 1;
-                    in_frame = false;
-                }
-            } else if prev == 0xFF && byte == 0xD8 && slot.cap >= 2 {
-                // SAFETY: as above, `cap >= 2`.
-                unsafe {
-                    slot.ptr.write(0xFF);
-                    slot.ptr.add(1).write(0xD8);
-                }
-                pos = 2;
-                in_frame = true;
-            }
-            prev = byte;
-        }
-        (self.in_frame, self.prev, self.pos) = (in_frame, prev, pos);
-    }
-
-    /// Publishes the filled slot as the newest frame and picks the next one
-    /// to fill: the unread frame's slot if there is one, otherwise the slot
-    /// nobody holds.
-    fn finish(&mut self, len: usize) {
-        let done = self.filling;
-        self.filling = match self.ready.take() {
-            Some((old, _, _)) => {
-                self.stats.replaced += 1;
-                old
-            }
-            None => (0..3)
-                .find(|&s| s != done && Some(s) != self.reading)
-                .unwrap_or(done),
-        };
-        self.stats.frames += 1;
-        self.stats.last_len = len as u32;
-        self.ready = Some((done, len, self.stats.frames));
-    }
+/// Hands a finished frame of `len` bytes to readers and returns the buffer
+/// to fill next.
+fn publish(len: usize) -> Buffer {
+    SHARED.lock(|shared| {
+        let mut shared = shared.borrow_mut();
+        let next = shared.slots.finish(len);
+        shared.waiters.wake();
+        shared.buffers[next]
+    })
 }

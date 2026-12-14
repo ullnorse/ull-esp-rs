@@ -1,6 +1,7 @@
 //! ESP32-CAM over HTTP: `/stream` is MJPEG, `/jpg` one JPEG, `/stats` the
 //! capture and memory counters, `/set?size=vga&q=10` changes the frame size
-//! and JPEG quality. Wi-Fi comes from the settings saved on the board, from
+//! and JPEG quality, `/set?camera=off` powers the sensor down and `/blast?kib=N`
+//! sends N KiB of filler to measure raw TCP throughput. Wi-Fi comes from the settings saved on the board, from
 //! `~/.config/ull-esp/device.env`, or from setup mode (`ull-setup-xxxx`).
 
 use core::fmt::Write as _;
@@ -11,10 +12,10 @@ use embassy_net::Stack;
 use embassy_net::tcp::TcpSocket;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::Duration;
 use embedded_io_async::Write;
 use static_cell::StaticCell;
-use ull_esp_board_esp32_cam::{Board, BoardError, Config, FrameSize, Sensor, psram_buffer};
+use ull_esp_board_esp32_cam::{Board, BoardError, Config, FrameSize, Power, Sensor, psram_buffer};
 use ull_esp_platform::camera::Camera as Capture;
 use ull_esp_platform::config::WifiConfig;
 use ull_esp_platform::wifi::{StationNetworkConfig, WifiStackResources};
@@ -34,8 +35,8 @@ const TX_BYTES: usize = 32 * 1024;
 type Shared<T> = Mutex<CriticalSectionRawMutex, T>;
 
 static RESOURCES: WifiStackResources<{ WORKERS + 1 }> = WifiStackResources::new();
-static CAPTURE: StaticCell<Shared<Capture>> = StaticCell::new();
-static SENSOR: StaticCell<Shared<Sensor>> = StaticCell::new();
+static CAPTURE: StaticCell<Capture> = StaticCell::new();
+static SENSOR: StaticCell<Shared<(Sensor, Power)>> = StaticCell::new();
 /// Frames written to HTTP clients.
 static SENT: AtomicU32 = AtomicU32::new(0);
 
@@ -65,8 +66,8 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
         config.size,
         config.quality
     );
-    let capture = CAPTURE.init(Mutex::new(camera.capture));
-    let sensor = SENSOR.init(Mutex::new(camera.sensor));
+    let capture = CAPTURE.init(camera.capture);
+    let sensor = SENSOR.init(Mutex::new((camera.sensor, camera.power)));
 
     let wifi_config = WifiConfig::new(settings.wifi_ssid.as_str(), settings.wifi_password.as_str());
     let wifi = board.wifi.into_station_with(
@@ -82,54 +83,18 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
         spawner
             .spawn(http_task(stack, capture, sensor).map_err(|_| BoardError::TaskSpawn("http"))?);
     }
-    spawner.spawn(stats_task(stack, capture).map_err(|_| BoardError::TaskSpawn("stats"))?);
+    stack.wait_config_up().await;
+    if let Some(config) = stack.config_v4() {
+        log::info!("http://{}/", config.address.address());
+    }
     Ok(())
-}
-
-#[embassy_executor::task]
-async fn stats_task(stack: Stack<'static>, capture: &'static Shared<Capture>) {
-    let (mut frames, mut sent, mut at, mut shown) = (0, 0, Instant::now(), false);
-    loop {
-        Timer::after(Duration::from_secs(5)).await;
-        if let (false, Some(config)) = (shown, stack.config_v4()) {
-            log::info!("http://{}/", config.address.address());
-            shown = true;
-        }
-        let stats = capture.lock().await.stats();
-        let now_sent = SENT.load(Ordering::Relaxed);
-        let ms = (Instant::now() - at).as_millis().max(1) as u32;
-        log::info!(
-            "capture {} fps, sent {} fps, last {} B, replaced {}, overflow {}, chunks {}; {}",
-            fps(stats.frames - frames, ms),
-            fps(now_sent - sent, ms),
-            stats.last_len,
-            stats.replaced,
-            stats.overflows,
-            stats.chunks,
-            esp_alloc::HEAP.stats()
-        );
-        (frames, sent, at) = (stats.frames, now_sent, Instant::now());
-    }
-}
-
-/// Frames per second with one decimal, as `12.3`.
-struct Fps(u32);
-
-impl core::fmt::Display for Fps {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}.{}", self.0 / 10, self.0 % 10)
-    }
-}
-
-fn fps(frames: u32, ms: u32) -> Fps {
-    Fps(frames * 10_000 / ms)
 }
 
 #[embassy_executor::task(pool_size = WORKERS)]
 async fn http_task(
     stack: Stack<'static>,
-    capture: &'static Shared<Capture>,
-    sensor: &'static Shared<Sensor>,
+    capture: &'static Capture,
+    sensor: &'static Shared<(Sensor, Power)>,
 ) {
     let mut rx = [0; 1024];
     let tx = psram_buffer(TX_BYTES);
@@ -151,8 +116,8 @@ type Io = Result<(), embassy_net::tcp::Error>;
 
 async fn serve(
     socket: &mut TcpSocket<'_>,
-    capture: &Shared<Capture>,
-    sensor: &Shared<Sensor>,
+    capture: &Capture,
+    sensor: &Shared<(Sensor, Power)>,
 ) -> Io {
     let mut request = [0; 512];
     let mut len = 0;
@@ -174,37 +139,61 @@ async fn serve(
     match path {
         b"/" => respond(socket, "text/html", INDEX.as_bytes()).await,
         b"/jpg" => {
-            let mut capture = capture.lock().await;
-            let frame = capture.frame().await;
+            let frame = capture.frame(None).await;
             respond(socket, "image/jpeg", &frame).await?;
             SENT.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
         b"/stream" => stream(socket, capture).await,
+        b"/blast" => {
+            static BLOCK: [u8; 4096] = [0x55; 4096];
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n")
+                .await?;
+            let kib = query.strip_prefix(b"kib=").map_or(1024, number);
+            for _ in 0..kib.div_ceil(4) {
+                socket.write_all(&BLOCK).await?;
+            }
+            Ok(())
+        }
         b"/stats" => {
-            let stats = capture.lock().await.stats();
+            let stats = capture.stats();
             let mut text = heapless_text();
-            let _ = write!(text, "{stats:?}\n{}\n", esp_alloc::HEAP.stats());
+            let rssi = ull_esp_platform::wifi::rssi_dbm();
+            let sent = SENT.load(Ordering::Relaxed);
+            let _ = write!(
+                text,
+                "{stats:?}\nsent {sent}, rssi {rssi:?} dBm\n{}\n",
+                esp_alloc::HEAP.stats()
+            );
             respond(socket, "text/plain", text.as_bytes()).await
         }
         b"/set" => {
             let mut sensor = sensor.lock().await;
-            let mut capture = capture.lock().await;
+            let (sensor, power) = &mut *sensor;
             capture.stop();
+            let mut on = true;
             for pair in query.split(|&b| b == b'&') {
                 let result = match pair {
                     [b's', b'i', b'z', b'e', b'=', size @ ..] => match frame_size(size) {
                         Some(size) => sensor.set_frame_size(size).await,
                         None => Ok(()),
                     },
-                    [b'q', b'=', q @ ..] => sensor.set_quality(number(q)).await,
+                    [b'q', b'=', q @ ..] => sensor.set_quality(number(q).min(63) as u8).await,
+                    [b'c', b'a', b'm', b'e', b'r', b'a', b'=', state @ ..] => {
+                        on = state != b"off";
+                        power.set(on).await;
+                        Ok(())
+                    }
                     _ => Ok(()),
                 };
                 if let Err(err) = result {
                     log::warn!("set: {err}");
                 }
             }
-            capture.start();
+            if on {
+                capture.start();
+            }
             log::info!("set: {}", core::str::from_utf8(query).unwrap_or(""));
             respond(socket, "text/plain", b"ok\n").await
         }
@@ -212,13 +201,14 @@ async fn serve(
     }
 }
 
-async fn stream(socket: &mut TcpSocket<'_>, capture: &Shared<Capture>) -> Io {
+async fn stream(socket: &mut TcpSocket<'_>, capture: &Capture) -> Io {
     socket
         .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace;boundary=frame\r\nCache-Control: no-store\r\n\r\n")
         .await?;
+    let mut seen = None;
     loop {
-        let mut capture = capture.lock().await;
-        let frame = capture.frame().await;
+        let frame = capture.frame(seen).await;
+        seen = Some(frame.sequence);
         let mut head = heapless_text();
         let _ = write!(
             head,
@@ -231,7 +221,6 @@ async fn stream(socket: &mut TcpSocket<'_>, capture: &Shared<Capture>) -> Io {
         socket.write_all(&frame).await?;
         socket.write_all(b"\r\n").await?;
         drop(frame);
-        drop(capture);
         SENT.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -259,11 +248,13 @@ fn frame_size(name: &[u8]) -> Option<FrameSize> {
     })
 }
 
-fn number(digits: &[u8]) -> u8 {
+fn number(digits: &[u8]) -> u32 {
     digits
         .iter()
         .take_while(|b| b.is_ascii_digit())
-        .fold(0u8, |n, b| n.saturating_mul(10).saturating_add(b - b'0'))
+        .fold(0, |n: u32, b| {
+            n.saturating_mul(10).saturating_add(u32::from(b - b'0'))
+        })
 }
 
 const INDEX: &str = "<!doctype html><title>ESP32-CAM</title>\

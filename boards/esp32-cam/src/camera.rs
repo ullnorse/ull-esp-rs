@@ -1,7 +1,7 @@
 use allocator_api2::vec::Vec;
 use embassy_time::{Delay, Timer};
 use esp_alloc::ExternalMemory;
-use esp_hal::gpio::{AnyPin, Level, Output, OutputConfig};
+use esp_hal::gpio::{AnyPin, DriveStrength, Level, Output, OutputConfig};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
 use esp_hal::time::Rate;
 use esp_hal::{Async, peripherals as p};
@@ -137,6 +137,9 @@ fn ov2640_size(size: FrameSize) -> Result<ull_ov2640::FrameSize, BoardError> {
 /// is unchanged: the PLL is set from this clock. esp32-camera lists 10 MHz
 /// for the OV2640 too; that path is not tried on hardware.
 pub const XCLK: Rate = Rate::from_mhz(10);
+/// XVCLK pad drive. esp-hal's default (20 mA) is kept until a lower one is
+/// measured against the Wi-Fi link.
+const XCLK_DRIVE: DriveStrength = DriveStrength::_20mA;
 /// SCCB clock. Both DSs allow 400 kHz; 100 kHz is esp32-camera's default for
 /// the board's weak pull-ups.
 pub const SCCB: Rate = Rate::from_khz(100);
@@ -160,11 +163,33 @@ pub struct CameraParts {
     pub(crate) pclk: PclkPin,
 }
 
-/// A running camera: the sensor for settings, the capture for frames.
+/// A running camera: the sensor for settings, the capture for frames, the
+/// power switch.
 pub struct Camera {
     pub sensor: Sensor,
     pub capture: Capture,
-    _pwdn: Output<'static>,
+    pub power: Power,
+}
+
+/// Sensor power through PWDN, with XVCLK stopped while it is off.
+pub struct Power(Output<'static>);
+
+impl Power {
+    /// Off is hardware standby: the OV3660 halts its clock and keeps its
+    /// registers (OV3660 DS v1.3 §2.6.1), so on needs no new init; on waits
+    /// the 20 ms before SCCB access (§2.4). The OV2640 DS v1.6 does not say
+    /// whether standby keeps registers: UNVERIFIED for that sensor.
+    /// Stop the capture first: frames cut off by power-down are dropped.
+    pub async fn set(&mut self, on: bool) {
+        if on {
+            camera::pause_xclk(false);
+            self.0.set_low();
+            Timer::after_millis(POWER_UP_MS).await;
+        } else {
+            self.0.set_high();
+            camera::pause_xclk(true);
+        }
+    }
 }
 
 impl CameraParts {
@@ -206,7 +231,7 @@ impl CameraParts {
     /// each. A JPEG frame larger than `frame_bytes` is dropped.
     pub async fn start(self, config: &Config, frame_bytes: usize) -> Result<Camera, BoardError> {
         let pwdn = Output::new(self.pwdn, Level::Low, OutputConfig::default());
-        camera::start_xclk(self.ledc, self.xclk, XCLK)?;
+        camera::start_xclk(self.ledc, self.xclk, XCLK_DRIVE, XCLK)?;
         Timer::after_millis(POWER_UP_MS).await;
         let i2c = I2c::new(self.i2c, I2cConfig::default().with_frequency(SCCB))?
             .with_sda(self.siod)
@@ -233,12 +258,12 @@ impl CameraParts {
             invert_vsync: false,
         };
         let frames = [0; 3].map(|_| psram_buffer(frame_bytes));
-        let mut capture = Capture::new(self.i2s, self.dma, pins, frames);
+        let capture = Capture::new(self.i2s, self.dma, pins, frames);
         capture.start();
         Ok(Camera {
             sensor,
             capture,
-            _pwdn: pwdn,
+            power: Power(pwdn),
         })
     }
 }

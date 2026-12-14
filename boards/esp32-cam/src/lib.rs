@@ -32,7 +32,9 @@ use esp_hal::peripherals as p;
 use ull_esp_platform::flash::Flash;
 use ull_esp_platform::watchdog::Watchdog;
 
-pub use camera::{Bus, Camera, CameraParts, Config, FrameSize, SCCB, Sensor, XCLK, psram_buffer};
+pub use camera::{
+    Bus, Camera, CameraParts, Config, FrameSize, Power, SCCB, Sensor, XCLK, psram_buffer,
+};
 pub use error::BoardError;
 pub use led::Led;
 pub use wifi::{DEFAULT_WIFI_SOCKETS, Wifi, WifiStation};
