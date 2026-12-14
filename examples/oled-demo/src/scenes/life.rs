@@ -64,11 +64,11 @@ pub fn draw(scratch: &mut [u8], rng: &mut Rng, gray: &mut Gray, frame: u32) {
         };
     }
 
-    if frame % 90 == 0 {
+    if frame.is_multiple_of(90) {
         pentomino(cells, rng);
     }
     // Every 16 frames, record population; reseed if flat for a while.
-    if frame % 16 == 0 {
+    if frame.is_multiple_of(16) {
         history.copy_within(1..8, 0);
         history[7] = (population & 0xFF) as u8 ^ (population >> 8) as u8;
         if population < 60 || history.iter().all(|&h| h == history[0]) {

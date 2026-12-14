@@ -51,7 +51,7 @@ pub fn draw(scratch: &[u8], gray: &mut Gray, t: f32) {
             } else {
                 30
             };
-            gray[y * W + x] = (tex * shade[i] as i32 >> 8) as u8;
+            gray[y * W + x] = ((tex * shade[i] as i32) >> 8) as u8;
         }
     }
 }

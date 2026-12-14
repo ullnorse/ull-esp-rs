@@ -98,7 +98,7 @@ pub fn post(gray: &mut Gray, shot: &Shot, last: bool, t: f32) {
     if last && t > shot.seconds - FADE_OUT {
         let k = ((shot.seconds - t) / FADE_OUT * 256.0) as u16;
         for g in gray.iter_mut() {
-            *g = (*g as u16 * k >> 8) as u8;
+            *g = ((*g as u16 * k) >> 8) as u8;
         }
     }
 }

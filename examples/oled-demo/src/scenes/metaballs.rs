@@ -60,13 +60,13 @@ pub fn draw(scratch: &[u8], gray: &mut Gray, t: f32) {
             let v = if f < ONE {
                 // Glow: f^3 * 150, steep falloff toward the rim.
                 let g = f >> 8;
-                ((g * g >> 8) * g >> 8) * 150 >> 8
+                (((((g * g) >> 8) * g) >> 8) * 150) >> 8
             } else if f < ONE + ONE / 4 {
                 255
             } else {
                 // Core: dims toward the centre of each blob.
                 255u32
-                    .saturating_sub((f - ONE - ONE / 4) * 160 >> 16)
+                    .saturating_sub(((f - ONE - ONE / 4) * 160) >> 16)
                     .max(70)
             };
             gray[(y * W as i32 + x) as usize] = v as u8;
