@@ -26,7 +26,53 @@ pub fn start(timg0: TIMG0<'static>) {
     esp_rtos::start(timg0.timer0);
 }
 
-/// Runs the app: starts logging, calls `app`, and when it fails logs the
+/// What [`run_app`] leaves on the unused main stack.
+const PAINT: u32 = 0xA5A5_A5A5;
+
+/// The main stack from `_stack_end_cpu0`, its lowest byte, to
+/// `_stack_start_cpu0` (esp-hal linker scripts), and the lowest word past
+/// esp-hal's guard word, which sits `ESP_HAL_CONFIG_STACK_GUARD_OFFSET` (60
+/// by default) up from the end under a watchpoint and must not be written.
+#[allow(unsafe_code)]
+fn main_stack() -> (usize, usize, *mut u32) {
+    unsafe extern "C" {
+        static _stack_start_cpu0: u32;
+        static _stack_end_cpu0: u32;
+    }
+    let end = (&raw const _stack_end_cpu0).cast_mut();
+    let top = (&raw const _stack_start_cpu0).addr();
+    (end.addr(), top, end.wrapping_add(16))
+}
+
+/// Fills the main stack from past the guard to 256 bytes below `here`. Not
+/// inlined, so its own small frame is all that lies below `here`.
+#[inline(never)]
+#[allow(unsafe_code)]
+fn paint_main_stack() {
+    let here = core::hint::black_box(0u32);
+    let below = core::ptr::from_ref(&here).addr() - 256;
+    let mut word = main_stack().2;
+    while word.addr() < below {
+        // SAFETY: an unused, aligned word of the main stack below this frame.
+        unsafe { word.write_volatile(PAINT) };
+        word = word.wrapping_add(1);
+    }
+}
+
+/// The deepest main-stack use since [`run_app`] painted it, and the stack's
+/// size, in bytes. Interrupt handlers count when they interrupt the main
+/// task, which polls every embassy task; esp-rtos threads have own stacks.
+#[allow(unsafe_code)]
+pub fn main_stack_peak() -> (usize, usize) {
+    let (end, top, mut word) = main_stack();
+    // SAFETY: aligned words of the main stack, below `top`.
+    while word.addr() < top && unsafe { word.read_volatile() } == PAINT {
+        word = word.wrapping_add(1);
+    }
+    (top - word.addr(), top - end)
+}
+
+/// Runs the app: paints the main stack for [`main_stack_peak`], starts logging, calls `app`, and when it fails logs the
 /// error and panics, which resets the device with the reason kept.
 ///
 /// ```ignore
@@ -41,6 +87,7 @@ where
     Fut: Future<Output = Result<(), E>>,
     E: core::fmt::Display,
 {
+    paint_main_stack();
     init_logger(log::LevelFilter::Info);
     if let Err(err) = app(spawner).await {
         log::error!("{err}");
