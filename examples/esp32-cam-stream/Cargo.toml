@@ -18,7 +18,7 @@ workspace = true
 
 [dependencies]
 embassy-executor.workspace = true
-embassy-net.workspace = true
+embassy-net = { workspace = true, features = ["raw"] }
 embassy-sync.workspace = true
 embassy-time.workspace = true
 embedded-io-async.workspace = true

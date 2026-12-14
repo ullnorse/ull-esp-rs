@@ -9,9 +9,11 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_net::Stack;
+use embassy_net::raw::{IpProtocol, IpVersion, RawSocket};
 use embassy_net::tcp::TcpSocket;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
+use embassy_sync::watch::Watch;
 use embassy_time::{Duration, with_timeout};
 use embedded_io_async::Write;
 use static_cell::StaticCell;
@@ -23,14 +25,15 @@ use ull_esp_platform::{settings, setup};
 
 use crate::ESP_APP_DESC;
 
-/// Concurrent HTTP connections.
-const WORKERS: usize = 3;
+/// Concurrent HTTP connections: four viewers, a `/jpg` and a `/stats`.
+const WORKERS: usize = 6;
 /// Largest JPEG frame kept: a fifth of a byte per pixel at QXGA (2048 x
 /// 1536). Three of these take 1.9 MB of the 4 MB PSRAM. Measured on a
 /// detailed scene at q12: UXGA ~140 KB, QXGA over 256 KB.
 const FRAME_BYTES: usize = 2048 * 1536 / 5;
-/// Socket send buffer, in PSRAM: smoltcp copies out of it with the CPU, so
-/// it need not be DMA-capable, and internal RAM is short.
+/// Socket buffers, in PSRAM: smoltcp copies through them with the CPU, so
+/// they need not be DMA-capable, and internal RAM is short.
+const RX_BYTES: usize = 1024;
 const TX_BYTES: usize = 32 * 1024;
 /// Longest wait for a frame before a request gives up, so a stopped camera
 /// cannot hold every worker.
@@ -40,15 +43,21 @@ const LINGER: Duration = Duration::from_secs(2);
 
 type Shared<T> = Mutex<CriticalSectionRawMutex, T>;
 
-static RESOURCES: WifiStackResources<{ WORKERS + 1 }> = WifiStackResources::new();
+/// The workers, the DHCP client and [`drop_unclaimed_tcp`].
+static RESOURCES: WifiStackResources<{ WORKERS + 2 }> = WifiStackResources::new();
 static CAPTURE: StaticCell<Capture> = StaticCell::new();
 static SENSOR: StaticCell<Shared<(Sensor, Power, Config)>> = StaticCell::new();
-/// One worker listens at a time. smoltcp 0.13 gives a segment to the first
-/// socket that accepts it and a listening socket accepts any SYN, so a
-/// retransmitted SYN reached a second listener while the first was in
-/// SYN-RECEIVED for the same client: two SYN-ACKs, then a reset. The cost:
-/// a client whose SYN arrives while another is in SYN-RECEIVED is refused.
-static LISTENER: Mutex<CriticalSectionRawMutex, ()> = Mutex::new(());
+/// Workers in `accept` (listening or in SYN-RECEIVED), a bit each.
+///
+/// smoltcp 0.13 gives a segment to the first socket in slot order that
+/// accepts it, and a listening socket accepts any SYN. A listener in a
+/// lower slot than a socket in SYN-RECEIVED would take that client's
+/// retransmitted SYN: two sockets for one connection, then a reset. A new
+/// socket takes the first free slot, so the sockets made in worker order
+/// and kept for good sit in worker order, a SYN goes to the lowest
+/// listener, and a worker listens again only while no worker above it is
+/// in `accept`: every listener stays above every handshake.
+static ACCEPTING: Watch<CriticalSectionRawMutex, u32, WORKERS> = Watch::new_with(0);
 /// Frames written to HTTP clients.
 static SENT: AtomicU32 = AtomicU32::new(0);
 
@@ -91,9 +100,13 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     wifi.watch_for_setup(spawner)?;
 
     let stack = wifi.stack();
-    for _ in 0..WORKERS {
-        spawner
-            .spawn(http_task(stack, capture, sensor).map_err(|_| BoardError::TaskSpawn("http"))?);
+    drop_unclaimed_tcp(stack);
+    for index in 0..WORKERS {
+        let (rx, tx) = psram_buffer(RX_BYTES + TX_BYTES).split_at_mut(RX_BYTES);
+        let socket = TcpSocket::new(stack, rx, tx);
+        spawner.spawn(
+            http_task(socket, index, capture, sensor).map_err(|_| BoardError::TaskSpawn("http"))?,
+        );
     }
     stack.wait_config_up().await;
     if let Some(config) = stack.config_v4() {
@@ -102,21 +115,43 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     Ok(())
 }
 
+/// Opens a raw TCP socket with no buffers for the life of the stack. smoltcp
+/// then drops a segment no TCP socket takes instead of answering it with a
+/// reset, so a client that connects while no worker listens retries its
+/// SYN (RFC 6298 §2: after the 1 s initial RTO) and is not refused.
+fn drop_unclaimed_tcp(stack: Stack<'static>) {
+    let socket = RawSocket::new(
+        stack,
+        Some(IpVersion::Ipv4),
+        Some(IpProtocol::Tcp),
+        &mut [],
+        &mut [],
+        &mut [],
+        &mut [],
+    );
+    // Dropping it would take it out of the stack again.
+    core::mem::forget(socket);
+}
+
 #[embassy_executor::task(pool_size = WORKERS)]
 async fn http_task(
-    stack: Stack<'static>,
+    mut socket: TcpSocket<'static>,
+    index: usize,
     capture: &'static Capture,
     sensor: &'static Shared<(Sensor, Power, Config)>,
 ) {
-    let mut rx = [0; 1024];
-    let tx = psram_buffer(TX_BYTES);
+    let mut accepting = ACCEPTING.receiver().expect("a receiver per worker");
+    let toggle = || {
+        ACCEPTING
+            .sender()
+            .send_modify(|mask| *mask = mask.map(|m| m ^ 1 << index))
+    };
+    socket.set_timeout(Some(Duration::from_secs(10)));
     loop {
-        let mut socket = TcpSocket::new(stack, &mut rx, tx);
-        socket.set_timeout(Some(Duration::from_secs(10)));
-        let accepted = {
-            let _turn = LISTENER.lock().await;
-            socket.accept(80).await
-        };
+        accepting.get_and(|mask| mask >> index <= 1).await;
+        toggle();
+        let accepted = socket.accept(80).await;
+        toggle();
         if accepted.is_ok() {
             if let Err(err) = serve(&mut socket, capture, sensor).await {
                 log::debug!("http: {err:?}");
