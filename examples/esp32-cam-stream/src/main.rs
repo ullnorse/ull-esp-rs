@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use embassy_executor::Spawner;
 
 mod app;

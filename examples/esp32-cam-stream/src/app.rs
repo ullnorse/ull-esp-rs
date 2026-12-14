@@ -206,12 +206,11 @@ async fn serve(
         }
         b"/stats" => {
             let stats = capture.stats();
-            let mut text = heapless_text();
             let rssi = ull_esp_platform::wifi::rssi_dbm();
             let sent = SENT.load(Ordering::Relaxed);
-            let _ = write!(
-                text,
-                "{stats:?}\nsent {sent}, rssi {rssi:?} dBm\n{}\n",
+            let (stack, stack_size) = ull_esp_platform::runtime::main_stack_peak();
+            let text = alloc::format!(
+                "{stats:?}\nsent {sent}, rssi {rssi:?} dBm\nmain stack peak {stack} of {stack_size} B\n{}\n",
                 esp_alloc::HEAP.stats()
             );
             respond(socket, "text/plain", text.as_bytes()).await
