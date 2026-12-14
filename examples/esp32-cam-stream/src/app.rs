@@ -300,7 +300,9 @@ async fn respond(socket: &mut TcpSocket<'_>, content_type: &str, body: &[u8]) ->
     socket.write_all(body).await
 }
 
-fn heapless_text() -> heapless::String<512> {
+/// Room for the longest response head, 114 bytes, kept in every worker's
+/// future while it is written.
+fn heapless_text() -> heapless::String<128> {
     heapless::String::new()
 }
 
