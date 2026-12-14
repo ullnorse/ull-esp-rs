@@ -8,7 +8,6 @@ use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use embassy_executor::Spawner;
-use embassy_net::Stack;
 use embassy_net::raw::{IpProtocol, IpVersion, RawSocket};
 use embassy_net::tcp::TcpSocket;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -43,20 +42,16 @@ const LINGER: Duration = Duration::from_secs(2);
 
 type Shared<T> = Mutex<CriticalSectionRawMutex, T>;
 
-/// The workers, the DHCP client and [`drop_unclaimed_tcp`].
+/// The workers, the DHCP client and the raw socket.
 static RESOURCES: WifiStackResources<{ WORKERS + 2 }> = WifiStackResources::new();
 static CAPTURE: StaticCell<Capture> = StaticCell::new();
 static SENSOR: StaticCell<Shared<(Sensor, Power, Config)>> = StaticCell::new();
-/// Workers in `accept` (listening or in SYN-RECEIVED), a bit each.
-///
-/// smoltcp 0.13 gives a segment to the first socket in slot order that
-/// accepts it, and a listening socket accepts any SYN. A listener in a
-/// lower slot than a socket in SYN-RECEIVED would take that client's
-/// retransmitted SYN: two sockets for one connection, then a reset. A new
-/// socket takes the first free slot, so the sockets made in worker order
-/// and kept for good sit in worker order, a SYN goes to the lowest
-/// listener, and a worker listens again only while no worker above it is
-/// in `accept`: every listener stays above every handshake.
+/// Workers in `accept`, a bit each. smoltcp 0.13 gives a segment to the
+/// first socket in slot order that accepts it, and a listener accepts any
+/// SYN, so one below a socket in SYN-RECEIVED would take its client's
+/// retransmitted SYN: two sockets for one connection, then a reset. The
+/// sockets, made in worker order and kept, sit in worker order; a worker
+/// listens again only while none above it is in `accept`.
 static ACCEPTING: Watch<CriticalSectionRawMutex, u32, WORKERS> = Watch::new_with(0);
 /// Frames written to HTTP clients.
 static SENT: AtomicU32 = AtomicU32::new(0);
@@ -100,7 +95,18 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     wifi.watch_for_setup(spawner)?;
 
     let stack = wifi.stack();
-    drop_unclaimed_tcp(stack);
+    // A raw TCP socket without buffers, kept for good: smoltcp then drops a
+    // SYN no worker takes instead of resetting it, and the client retries
+    // (RFC 6298 §2: after 1 s) instead of being refused.
+    core::mem::forget(RawSocket::new(
+        stack,
+        Some(IpVersion::Ipv4),
+        Some(IpProtocol::Tcp),
+        &mut [],
+        &mut [],
+        &mut [],
+        &mut [],
+    ));
     for index in 0..WORKERS {
         let (rx, tx) = psram_buffer(RX_BYTES + TX_BYTES).split_at_mut(RX_BYTES);
         let socket = TcpSocket::new(stack, rx, tx);
@@ -115,24 +121,6 @@ pub async fn run(spawner: Spawner) -> Result<(), BoardError> {
     Ok(())
 }
 
-/// Opens a raw TCP socket with no buffers for the life of the stack. smoltcp
-/// then drops a segment no TCP socket takes instead of answering it with a
-/// reset, so a client that connects while no worker listens retries its
-/// SYN (RFC 6298 §2: after the 1 s initial RTO) and is not refused.
-fn drop_unclaimed_tcp(stack: Stack<'static>) {
-    let socket = RawSocket::new(
-        stack,
-        Some(IpVersion::Ipv4),
-        Some(IpProtocol::Tcp),
-        &mut [],
-        &mut [],
-        &mut [],
-        &mut [],
-    );
-    // Dropping it would take it out of the stack again.
-    core::mem::forget(socket);
-}
-
 #[embassy_executor::task(pool_size = WORKERS)]
 async fn http_task(
     mut socket: TcpSocket<'static>,
@@ -144,7 +132,7 @@ async fn http_task(
     let toggle = || {
         ACCEPTING
             .sender()
-            .send_modify(|mask| *mask = mask.map(|m| m ^ 1 << index))
+            .send_modify(|m| *m = m.map(|m| m ^ 1 << index))
     };
     socket.set_timeout(Some(Duration::from_secs(10)));
     loop {
