@@ -88,8 +88,8 @@ pub fn encode(kind: NoteKind, detail: &str, words: &mut [u32; NOTE_WORDS]) {
     bytes[..detail.len()].copy_from_slice(detail.as_bytes());
     words[0] = MAGIC;
     words[1] = u32::from(kind as u8) | (detail.len() as u32) << 8;
-    for (word, chunk) in words[3..].iter_mut().zip(bytes.chunks_exact(4)) {
-        *word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (word, chunk) in words[3..].iter_mut().zip(bytes.as_chunks::<4>().0) {
+        *word = u32::from_le_bytes(*chunk);
     }
     words[2] = checksum(words);
 }
@@ -105,8 +105,8 @@ pub fn decode(words: &[u32; NOTE_WORDS]) -> Option<Note> {
         return None;
     }
     let mut detail = [0u8; DETAIL_LEN];
-    for (chunk, word) in detail.chunks_exact_mut(4).zip(&words[3..]) {
-        chunk.copy_from_slice(&word.to_le_bytes());
+    for (chunk, word) in detail.as_chunks_mut::<4>().0.iter_mut().zip(&words[3..]) {
+        *chunk = word.to_le_bytes();
     }
     core::str::from_utf8(&detail[..detail_len]).ok()?;
     Some(Note {
