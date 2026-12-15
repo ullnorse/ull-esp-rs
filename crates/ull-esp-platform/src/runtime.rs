@@ -7,8 +7,58 @@ pub fn max_clock_config() -> esp_hal::Config {
     esp_hal::Config::default().with_cpu_clock(CpuClock::max())
 }
 
+/// Starts logging over the serial port, in esp-println's line format.
 pub fn init_logger(level: log::LevelFilter) {
-    esp_println::logger::init_logger(level);
+    static LOGGER: Logger = Logger;
+    if log::set_logger(&LOGGER).is_ok() {
+        log::set_max_level(level);
+    }
+}
+
+/// esp-println's own logger writes a whole line with interrupts off, 13 ms
+/// for 150 bytes at 115200 baud. That overran the camera's DMA ring at every
+/// line, so this one lets interrupts in after every [`LOG_CHUNK`] bytes. Only
+/// an interrupt or another thread that logs can split a line.
+struct Logger;
+
+/// 1.4 ms at 115200 baud.
+const LOG_CHUNK: usize = 16;
+
+struct ChunkedPrinter;
+
+impl core::fmt::Write for ChunkedPrinter {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for chunk in s.as_bytes().chunks(LOG_CHUNK) {
+            esp_println::Printer::write_bytes(chunk);
+        }
+        Ok(())
+    }
+}
+
+impl log::Log for Logger {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        use core::fmt::Write as _;
+        let color = match record.level() {
+            log::Level::Error => "\x1b[31m",
+            log::Level::Warn => "\x1b[33m",
+            log::Level::Info => "\x1b[32m",
+            log::Level::Debug => "\x1b[34m",
+            log::Level::Trace => "\x1b[35m",
+        };
+        let _ = writeln!(
+            ChunkedPrinter,
+            "{color}{} ({}) - {}\x1b[0m",
+            record.level(),
+            _esp_println_timestamp(),
+            record.args()
+        );
+    }
+
+    fn flush(&self) {}
 }
 
 /// The internal-RAM heap: 64 KiB in `.bss`, plus on the ESP32 the 96 KiB of
