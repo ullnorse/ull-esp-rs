@@ -12,7 +12,7 @@ Rust: no esp-idf and no esp32-camera component.
 - 4 MB PSRAM as an `esp-alloc` heap; `psram_buffer` for long-lived buffers
 - `flash_led` (`GPIO4`, high = on) and `red_led` (`GPIO33`, low = on)
 - `sd`: the microSD pins, unconfigured (esp-hal has no SDMMC host)
-- `watchdog` (`TIMG1`), `flash`, `wifi` (station + captive setup mode)
+- `watchdog` (`TIMG1`), `flash`, `wifi` (station, own access point or captive setup mode)
 
 The sensor gets a 10 MHz XVCLK and, on the OV3660, 1x pad drive: on the unit
 tested, esp32-camera's 20 MHz with 4x drive dropped a weak Wi-Fi link. The

@@ -5,7 +5,7 @@ Board-agnostic ESP32 / ESP32-C3 / ESP32-C6 / ESP32-S3 platform mechanics for Emb
 ## Modules
 
 - `runtime`: max-clock config, 64 KiB heap setup, `esp-rtos` scheduler startup, logger and fatal-error app wrapper
-- `wifi`: Embassy station bring-up with background reconnect and RSSI sampling
+- `wifi`: Embassy station bring-up with background reconnect and RSSI sampling, or the board's own WPA2 network with a fixed address and a DHCP server (`start_access_point`, not tried on hardware yet)
 - `flash`, `settings`, `ota`: safe partition-scoped flash storage, dual-slot NVS settings, streaming signed OTA installer, and `otadata` health confirmation/rollback
 - `setup`: captive Wi-Fi setup portal (`ull-setup-xxxx`), BOOT-hold and Wi-Fi-timeout watchers
 - `fleet`: periodic check-in and signed OTA agent for `ull-fleet-rs`

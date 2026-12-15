@@ -1,6 +1,6 @@
 use esp_radio::wifi::{
     AuthenticationMethodConfig, Config as WifiConfiguration, Password, Ssid, WifiError,
-    sta::StationConfig,
+    ap::AccessPointConfig, sta::StationConfig,
 };
 
 #[derive(Copy, Clone, Debug)]
@@ -31,4 +31,22 @@ pub(crate) fn station_wifi_configuration(
             .with_ssid(Ssid::try_from(config.ssid)?)
             .with_authentication(authentication),
     ))
+}
+
+/// Builds a WPA2 access point config. The lengths are checked here because
+/// the radio driver answers a short password with an unspecific error.
+pub(crate) fn access_point_configuration(
+    config: &WifiConfig<'_>,
+) -> Result<AccessPointConfig, WifiError> {
+    if config.ssid.is_empty() {
+        return Err(WifiError::InvalidSsid);
+    }
+    if !(8..=63).contains(&config.password.len()) {
+        return Err(WifiError::InvalidPassword);
+    }
+    Ok(AccessPointConfig::default()
+        .with_ssid(Ssid::try_from(config.ssid)?)
+        .with_authentication(AuthenticationMethodConfig::Wpa2Personal(
+            Password::try_from(config.password)?,
+        )))
 }

@@ -19,9 +19,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_executor::Spawner;
 use embassy_net::tcp::TcpSocket;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
-use embassy_net::{
-    Config as NetConfig, Ipv4Address, Ipv4Cidr, Stack, StackResources, StaticConfigV4,
-};
+use embassy_net::{Ipv4Address, Stack};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -31,21 +29,19 @@ use esp_hal::gpio::Input;
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::ap::AccessPointConfig;
 use esp_radio::wifi::scan::{ScanConfig, ScanTypeConfig};
-use esp_radio::wifi::{
-    AuthenticationMethod, Config as WifiConfiguration, Interface, Ssid, WifiController,
-};
+use esp_radio::wifi::{AuthenticationMethod, Config as WifiConfiguration, Ssid, WifiController};
 use heapless::Vec;
 use static_cell::StaticCell;
 use ull_esp_core::fleet::DeviceId;
 use ull_esp_core::http::parse_request_head;
 use ull_esp_core::settings::Text;
 use ull_esp_core::setup::page::{self, FormView, Network};
-use ull_esp_core::setup::{dhcp, dns, form};
+use ull_esp_core::setup::{dns, form};
 
 use crate::error::EspError;
 use crate::restart::{self, Cause, NoteKind};
 use crate::settings::{self, Settings, Source};
-use crate::wifi::{WifiRunner, runner_task};
+use crate::wifi::{AccessPointNetwork, Gateway, WifiStackResources, open_access_point};
 
 /// The board's address on its setup network.
 pub const SETUP_IP: Ipv4Address = Ipv4Address::new(192, 168, 4, 1);
@@ -160,7 +156,7 @@ async fn start(
     ),
     EspError,
 > {
-    static RESOURCES: StaticCell<StackResources<SOCKETS>> = StaticCell::new();
+    static RESOURCES: WifiStackResources<SOCKETS> = WifiStackResources::new();
 
     let mut controller = WifiController::new(wifi, Default::default())?;
     // Scanning needs station mode; do it once before opening the network.
@@ -179,24 +175,17 @@ async fn start(
 
     let name = network_name();
     let ssid = Ssid::try_from(name.as_str())?;
-    controller.set_config(&WifiConfiguration::AccessPoint(
-        AccessPointConfig::default()
-            .with_ssid(ssid)
-            .with_max_connections(4),
-    ))?;
-
-    let (stack, runner): (Stack<'static>, WifiRunner) = embassy_net::new(
-        Interface::access_point(),
-        NetConfig::ipv4_static(StaticConfigV4 {
-            address: Ipv4Cidr::new(SETUP_IP, 24),
-            gateway: Some(SETUP_IP),
-            dns_servers: Default::default(),
-        }),
-        RESOURCES.init(StackResources::new()),
+    let stack = open_access_point(
+        spawner,
+        &mut controller,
+        AccessPointConfig::default().with_ssid(ssid),
+        AccessPointNetwork {
+            ip: SETUP_IP,
+            gateway: Gateway::Board,
+        },
+        &RESOURCES,
         seed,
-    );
-    spawner.spawn(runner_task(runner).map_err(|_| EspError::TaskSpawn("setup net"))?);
-    spawner.spawn(dhcp_task(stack).map_err(|_| EspError::TaskSpawn("setup dhcp"))?);
+    )?;
     spawner.spawn(dns_task(stack).map_err(|_| EspError::TaskSpawn("setup dns"))?);
     log::info!(
         "setup: join the Wi-Fi network \"{}\" and open http://{SETUP_IP}/ ({} networks nearby)",
@@ -383,33 +372,6 @@ fn settings_from_form(body: &[u8], current: &Settings) -> Result<Settings, &'sta
         password.as_str()
     };
     Settings::new(ssid.as_str(), password, server.as_str()).map_err(|invalid| invalid.message())
-}
-
-#[embassy_executor::task]
-async fn dhcp_task(stack: Stack<'static>) {
-    let mut rx_meta = [PacketMetadata::EMPTY; 4];
-    let mut tx_meta = [PacketMetadata::EMPTY; 4];
-    let mut rx = [0u8; 2 * dhcp::PACKET_MAX];
-    let mut tx = [0u8; 2 * dhcp::PACKET_MAX];
-    let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx, &mut tx_meta, &mut tx);
-    if let Err(err) = socket.bind(dhcp::SERVER_PORT) {
-        log::error!("setup: dhcp bind failed: {err:?}");
-        return;
-    }
-    let mut server = dhcp::DhcpServer::new(SETUP_IP);
-    let mut request = [0u8; dhcp::PACKET_MAX];
-    let mut reply = [0u8; dhcp::PACKET_MAX];
-    loop {
-        let Ok((len, _)) = socket.recv_from(&mut request).await else {
-            continue;
-        };
-        if let Some(reply_len) = server.handle(&request[..len], &mut reply) {
-            let to = (Ipv4Address::BROADCAST, dhcp::CLIENT_PORT);
-            if let Err(err) = socket.send_to(&reply[..reply_len], to).await {
-                log::warn!("setup: dhcp reply failed: {err:?}");
-            }
-        }
-    }
 }
 
 #[embassy_executor::task]

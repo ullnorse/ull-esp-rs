@@ -1,7 +1,7 @@
 use embassy_executor::Spawner;
 use embassy_net::Stack;
 use ull_esp_platform::config::WifiConfig;
-use ull_esp_platform::wifi::{StationNetworkConfig, WifiStackResources};
+use ull_esp_platform::wifi::{AccessPointNetwork, StationNetworkConfig, WifiStackResources};
 
 use crate::BoardError;
 
@@ -13,8 +13,9 @@ pub const DEFAULT_WIFI_SOCKETS: usize = 3;
 static DEFAULT_WIFI_STACK_RESOURCES: WifiStackResources<DEFAULT_WIFI_SOCKETS> =
     WifiStackResources::new();
 
-/// The Wi-Fi radio, not yet started: a station ([`Wifi::into_station`]) or
-/// setup mode ([`Wifi::run_setup`]).
+/// The Wi-Fi radio, not yet started: a station ([`Wifi::into_station`]), the
+/// board's own network ([`Wifi::into_access_point`]) or setup mode
+/// ([`Wifi::run_setup`]).
 pub struct Wifi {
     pub(crate) peripheral: esp_hal::peripherals::WIFI<'static>,
 }
@@ -65,5 +66,27 @@ impl Wifi {
             resources,
         )?;
         Ok(WifiStation { stack })
+    }
+
+    /// The board's own WPA2 network with a DHCP server. DHCP takes one of
+    /// `SOCKETS`. See [`ull_esp_platform::wifi::start_access_point`].
+    ///
+    /// # Errors
+    ///
+    /// A name or password WPA2 does not allow, or a radio error.
+    pub fn into_access_point<const SOCKETS: usize>(
+        self,
+        spawner: Spawner,
+        config: &WifiConfig<'_>,
+        network: AccessPointNetwork,
+        resources: &'static WifiStackResources<SOCKETS>,
+    ) -> Result<Stack<'static>, BoardError> {
+        Ok(ull_esp_platform::wifi::start_access_point(
+            spawner,
+            self.peripheral,
+            config,
+            network,
+            resources,
+        )?)
     }
 }

@@ -2,13 +2,19 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_net::{Config as NetConfig, Stack, StackResources, StaticConfigV4};
+use embassy_net::udp::{PacketMetadata, UdpSocket};
+use embassy_net::{
+    Config as NetConfig, Ipv4Address, Ipv4Cidr, Stack, StackResources, StaticConfigV4,
+};
 use embassy_time::{Duration, Timer};
 use esp_hal::peripherals::WIFI;
-use esp_radio::wifi::{Interface as WifiDevice, WifiController};
+use esp_radio::wifi::ap::{AccessPointConfig, EventInfo};
+use esp_radio::wifi::{Config as WifiConfiguration, Interface as WifiDevice, WifiController};
 use static_cell::StaticCell;
+use ull_esp_core::setup::dhcp;
+pub use ull_esp_core::setup::dhcp::Gateway;
 
-use crate::config::{WifiConfig, station_wifi_configuration};
+use crate::config::{WifiConfig, access_point_configuration, station_wifi_configuration};
 use crate::error::EspError;
 
 pub type WifiRunner = embassy_net::Runner<'static, WifiDevice>;
@@ -105,6 +111,130 @@ pub fn start_station<const SOCKETS: usize>(
     spawner.spawn(connection_task(parts.controller).map_err(|_| EspError::TaskSpawn("wifi"))?);
     spawner.spawn(runner_task(parts.runner).map_err(|_| EspError::TaskSpawn("net"))?);
     Ok(parts.stack)
+}
+
+/// The board's side of its own network.
+#[derive(Debug, Copy, Clone)]
+pub struct AccessPointNetwork {
+    /// The board's address, ending in `.1`; the network is its /24.
+    pub ip: Ipv4Address,
+    /// What DHCP tells clients about reaching other networks.
+    pub gateway: Gateway,
+}
+
+/// Opens a WPA2 network named and protected by `config`, with the board at a
+/// fixed address and a DHCP server, and returns the stack. Takes one of the
+/// `SOCKETS` for DHCP. Clients joining and leaving are logged.
+///
+/// There is no DNS server. The signal strength of a client is not available:
+/// esp-radio 1.0.0-rc.0 reports only a client's MAC address and association
+/// ID, and [`rssi_dbm`] stays `None`.
+///
+/// # Errors
+///
+/// [`EspError::Wifi`] for an empty or over-long name, a password outside
+/// WPA2's 8 to 63 characters, or a radio error.
+pub fn start_access_point<const SOCKETS: usize>(
+    spawner: Spawner,
+    wifi: WIFI<'static>,
+    config: &WifiConfig<'_>,
+    network: AccessPointNetwork,
+    resources: &'static WifiStackResources<SOCKETS>,
+) -> Result<Stack<'static>, EspError> {
+    let config = access_point_configuration(config)?;
+    let mut controller = WifiController::new(wifi, Default::default())?;
+    let stack = open_access_point(
+        spawner,
+        &mut controller,
+        config,
+        network,
+        resources,
+        random_seed(),
+    )?;
+    spawner.spawn(clients_task(controller).map_err(|_| EspError::TaskSpawn("wifi"))?);
+    Ok(stack)
+}
+
+/// The part setup mode and [`start_access_point`] share: the radio in
+/// access-point mode, the stack at a fixed address, and DHCP. The caller
+/// keeps `controller`: dropping it stops the radio.
+pub(crate) fn open_access_point<const SOCKETS: usize>(
+    spawner: Spawner,
+    controller: &mut WifiController<'static>,
+    config: AccessPointConfig,
+    network: AccessPointNetwork,
+    resources: &'static WifiStackResources<SOCKETS>,
+    seed: u64,
+) -> Result<Stack<'static>, EspError> {
+    controller.set_config(&WifiConfiguration::AccessPoint(
+        config.with_max_connections(MAX_CLIENTS),
+    ))?;
+    let (stack, runner) = embassy_net::new(
+        WifiDevice::access_point(),
+        NetConfig::ipv4_static(StaticConfigV4 {
+            address: Ipv4Cidr::new(network.ip, 24),
+            gateway: Some(network.ip),
+            dns_servers: Default::default(),
+        }),
+        resources.stack.init(StackResources::new()),
+        seed,
+    );
+    spawner.spawn(runner_task(runner).map_err(|_| EspError::TaskSpawn("net"))?);
+    spawner.spawn(dhcp_task(stack, network).map_err(|_| EspError::TaskSpawn("dhcp"))?);
+    Ok(stack)
+}
+
+/// Clients that can be joined at once.
+const MAX_CLIENTS: u16 = 4;
+
+/// Logs clients coming and going, and keeps the controller: dropping it
+/// stops the radio.
+#[embassy_executor::task]
+async fn clients_task(controller: WifiController<'static>) {
+    loop {
+        match controller
+            .wait_for_access_point_connected_event_async()
+            .await
+        {
+            Ok(EventInfo::Connected(client)) => {
+                log::info!("wifi: client {} joined", client.aid);
+            }
+            Ok(EventInfo::Disconnected(client)) => {
+                log::info!("wifi: client {} left: {:?}", client.aid, client.reason);
+            }
+            Err(err) => {
+                log::warn!("wifi: waiting for clients failed: {err:?}");
+                Timer::after(Duration::from_secs(2)).await;
+            }
+        }
+    }
+}
+
+#[embassy_executor::task]
+async fn dhcp_task(stack: Stack<'static>, network: AccessPointNetwork) {
+    let mut rx_meta = [PacketMetadata::EMPTY; 4];
+    let mut tx_meta = [PacketMetadata::EMPTY; 4];
+    let mut rx = [0u8; 2 * dhcp::PACKET_MAX];
+    let mut tx = [0u8; 2 * dhcp::PACKET_MAX];
+    let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx, &mut tx_meta, &mut tx);
+    if let Err(err) = socket.bind(dhcp::SERVER_PORT) {
+        log::error!("dhcp: bind failed: {err:?}");
+        return;
+    }
+    let mut server = dhcp::DhcpServer::with_gateway(network.ip, network.gateway);
+    let mut request = [0u8; dhcp::PACKET_MAX];
+    let mut reply = [0u8; dhcp::PACKET_MAX];
+    loop {
+        let Ok((len, _)) = socket.recv_from(&mut request).await else {
+            continue;
+        };
+        if let Some(reply_len) = server.handle(&request[..len], &mut reply) {
+            let to = (Ipv4Address::BROADCAST, dhcp::CLIENT_PORT);
+            if let Err(err) = socket.send_to(&reply[..reply_len], to).await {
+                log::warn!("dhcp: reply failed: {err:?}");
+            }
+        }
+    }
 }
 
 /// A random seed for the network stack, from the hardware RNG.
