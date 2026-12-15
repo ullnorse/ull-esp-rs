@@ -63,6 +63,7 @@ use core::task::Poll;
 
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::waitqueue::MultiWakerRegistration;
+use embassy_time::Instant;
 use esp_hal::gpio::interconnect::PeripheralInput;
 use esp_hal::gpio::{
     DriveMode, DriveStrength, InputSignal, Level, Output, OutputConfig, OutputPin,
@@ -182,6 +183,8 @@ struct Isr {
     framer: Framer,
     /// Buffer being filled, copied from `Shared` at every switch.
     fill: Buffer,
+    /// When the handler saw the SOI of the frame being filled.
+    started: Instant,
     overruns: u32,
     chunks: u32,
     cycles: u64,
@@ -220,6 +223,7 @@ static ISR: IsrOwned<Isr> = IsrOwned(UnsafeCell::new(Isr {
         ptr: core::ptr::null_mut(),
         len: 0,
     },
+    started: Instant::MIN,
     overruns: 0,
     chunks: 0,
     cycles: 0,
@@ -280,6 +284,14 @@ pub struct Frame<'a> {
     slot: usize,
     /// Capture sequence number; gaps are frames this reader did not get.
     pub sequence: u32,
+    /// When the interrupt handler found the frame's SOI marker: the first
+    /// software sight of the frame. The ESP32's I2S has no VSYNC interrupt,
+    /// and the DMA raises one only per full [`CHUNK`], so this is later than
+    /// the sensor sending the frame's first byte by the time the sensor takes
+    /// for up to [`CHUNK`]` / 4` (1023) bytes, plus the interrupt latency.
+    /// Exposure, and the sensor's own delay before the first byte, come
+    /// before that and are not included.
+    pub started: Instant,
 }
 
 impl core::ops::Deref for Frame<'_> {
@@ -467,6 +479,7 @@ impl Camera {
                     data,
                     slot: finished.slot,
                     sequence: finished.sequence,
+                    started: Instant::from_micros(finished.started),
                 })
             })
         })
@@ -647,8 +660,13 @@ extern "C" fn i2s0_handler() {
         let mut bytes = chunk.iter().map(|&word| sample(word));
         // SAFETY: `Slots` gives `fill` to the handler alone.
         let mut out = unsafe { core::slice::from_raw_parts_mut(isr.fill.ptr, isr.fill.len) };
-        while let Some(len) = isr.framer.feed(&mut bytes, out) {
-            isr.fill = publish(len);
+        loop {
+            let done = isr.framer.feed(&mut bytes, out);
+            if isr.framer.take_started() {
+                isr.started = Instant::now();
+            }
+            let Some(len) = done else { break };
+            isr.fill = publish(len, isr.started);
             out = unsafe { core::slice::from_raw_parts_mut(isr.fill.ptr, isr.fill.len) };
         }
         fence(Ordering::Release);
@@ -667,10 +685,10 @@ extern "C" fn i2s0_handler() {
 
 /// Hands a finished frame of `len` bytes to readers and returns the buffer
 /// to fill next.
-fn publish(len: usize) -> Buffer {
+fn publish(len: usize, started: Instant) -> Buffer {
     SHARED.lock(|shared| {
         let mut shared = shared.borrow_mut();
-        let next = shared.slots.finish(len);
+        let next = shared.slots.finish(len, started.as_micros());
         shared.waiters.wake();
         shared.buffers[next]
     })

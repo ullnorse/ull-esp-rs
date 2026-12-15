@@ -19,6 +19,8 @@ pub struct Framer {
     /// Bytes of the current frame written so far; `None` between frames.
     len: Option<usize>,
     prev: u8,
+    /// An SOI was copied since the last [`Self::take_started`].
+    started: bool,
     /// Frames dropped because they outgrew the buffer.
     pub overflows: u32,
     /// Frames dropped because a new SOI came before their EOI.
@@ -32,6 +34,7 @@ impl Framer {
         Self {
             len: None,
             prev: 0,
+            started: false,
             overflows: 0,
             truncated: 0,
         }
@@ -39,7 +42,15 @@ impl Framer {
 
     /// Forgets a frame in progress, as after a gap in the stream.
     pub fn reset(&mut self) {
-        (self.len, self.prev) = (None, 0);
+        (self.len, self.prev, self.started) = (None, 0, false);
+    }
+
+    /// Whether a frame started since the last call. Asked after every
+    /// [`Self::feed`], it belongs to the frame that call returned, or else to
+    /// the one still in progress: `feed` returns at each EOI, before it can
+    /// see the next SOI.
+    pub fn take_started(&mut self) -> bool {
+        core::mem::take(&mut self.started)
     }
 
     /// Takes bytes from `bytes` and copies a frame into `out`. Returns the
@@ -58,6 +69,7 @@ impl Framer {
                     let marker = prev == 0xFF;
                     prev = byte;
                     if marker && byte == SOI {
+                        self.started = true;
                         self.len = start(out);
                         continue 'feed;
                     }
@@ -73,6 +85,7 @@ impl Framer {
                 prev = byte;
                 if marker && byte == SOI {
                     self.truncated += 1;
+                    self.started = true;
                     self.len = start(out);
                     continue 'feed;
                 }
@@ -103,8 +116,9 @@ fn start(out: &mut [u8]) -> Option<usize> {
     })
 }
 
-/// A finished frame: which buffer holds it, its length and its sequence
-/// number (1 for the first frame, then counting up and wrapping).
+/// A finished frame: which buffer holds it, its length, its sequence number
+/// (1 for the first frame, then counting up and wrapping) and when it
+/// started.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct Finished {
     /// Buffer index.
@@ -113,6 +127,8 @@ pub struct Finished {
     pub len: usize,
     /// Frames finished before it, plus one.
     pub sequence: u32,
+    /// The `started` given to [`Slots::finish`].
+    pub started: u64,
 }
 
 /// Who owns each of `N` frame buffers: the capture fills one, the newest
@@ -171,9 +187,10 @@ impl<const N: usize> Slots<N> {
         self.latest
     }
 
-    /// The capture finished `len` bytes in [`Self::filling`]: publishes them
-    /// as the newest frame and returns the buffer to fill next.
-    pub fn finish(&mut self, len: usize) -> usize {
+    /// The capture finished `len` bytes in [`Self::filling`], of a frame that
+    /// began at `started` on the caller's clock: publishes them as the newest
+    /// frame and returns the buffer to fill next.
+    pub fn finish(&mut self, len: usize, started: u64) -> usize {
         let done = self.filling;
         let Some(next) = (0..N).find(|&s| s != done && self.readers[s] == 0) else {
             self.dropped += 1;
@@ -187,6 +204,7 @@ impl<const N: usize> Slots<N> {
             slot: done,
             len,
             sequence: self.sequence,
+            started,
         });
         self.taken = false;
         self.filling = next;
@@ -289,6 +307,58 @@ mod tests {
         assert!(feed_all(&mut framer, &[0xD8, 0xFF, 0xD9], &mut out).is_empty());
     }
 
+    /// Feeds `chunks` as the interrupt handler does, with the chunk's index
+    /// as the time, and returns when each finished frame started.
+    fn start_chunks(chunks: &[&[u8]]) -> Vec<usize> {
+        let mut framer = Framer::new();
+        let mut out = [0; 8];
+        let (mut started, mut starts) = (usize::MAX, Vec::new());
+        for (now, chunk) in chunks.iter().enumerate() {
+            let mut bytes = chunk.iter().copied();
+            loop {
+                let done = framer.feed(&mut bytes, &mut out);
+                if framer.take_started() {
+                    started = now;
+                }
+                if done.is_none() {
+                    break;
+                }
+                starts.push(started);
+            }
+        }
+        starts
+    }
+
+    #[test]
+    fn a_frame_starts_in_the_chunk_that_completes_its_soi() {
+        let chunks: [&[u8]; 5] = [
+            &[9, 0xFF],
+            &[0xD8, 1],
+            &[2],
+            // The end of one frame and the start of the next.
+            &[0xFF, 0xD9, 0xFF, 0xD8],
+            // The end of that one, then a whole frame.
+            &[0xFF, 0xD9, 0xFF, 0xD8, 0xFF, 0xD9],
+        ];
+        assert_eq!(start_chunks(&chunks), [1, 3, 4]);
+    }
+
+    #[test]
+    fn a_frame_after_a_cut_off_or_oversized_one_has_its_own_start() {
+        let chunks: [&[u8]; 3] = [&[0xFF, 0xD8, 1], &[0xFF, 0xD8, 2], &[0xFF, 0xD9]];
+        assert_eq!(start_chunks(&chunks), [1]);
+        let chunks: [&[u8]; 3] = [&[0xFF, 0xD8], &[0; 20], &[0xFF, 0xD8, 0xFF, 0xD9]];
+        assert_eq!(start_chunks(&chunks), [2]);
+    }
+
+    #[test]
+    fn reset_forgets_a_start() {
+        let mut framer = Framer::new();
+        framer.feed(&mut [0xFF, 0xD8].into_iter(), &mut [0; 8]);
+        framer.reset();
+        assert!(!framer.take_started());
+    }
+
     /// Checks the invariant after every step: the filled buffer is neither
     /// the newest frame nor held by a reader.
     fn check<const N: usize>(slots: &Slots<N>, held: &[usize]) {
@@ -301,12 +371,12 @@ mod tests {
     fn readers_get_the_newest_frame_and_a_slow_reader_costs_frames_not_the_capture() {
         let mut slots = Slots::<3>::new();
         assert_eq!(slots.take(None), None);
-        slots.finish(10);
+        slots.finish(10, 100);
         let first = slots.take(None).unwrap();
-        assert_eq!((first.len, first.sequence), (10, 1));
+        assert_eq!((first.len, first.sequence, first.started), (10, 1, 100));
         check(&slots, &[first.slot]);
         for len in 11..20 {
-            slots.finish(len);
+            slots.finish(len, 0);
             check(&slots, &[first.slot]);
         }
         assert_eq!(slots.replaced, 8);
@@ -318,10 +388,10 @@ mod tests {
     #[test]
     fn readers_share_a_frame() {
         let mut slots = Slots::<3>::new();
-        slots.finish(1);
+        slots.finish(1, 0);
         let (a, b) = (slots.take(None).unwrap(), slots.take(None).unwrap());
         assert_eq!(a, b);
-        slots.finish(2);
+        slots.finish(2, 0);
         check(&slots, &[a.slot]);
         slots.release(a.slot);
         slots.release(b.slot);
@@ -331,19 +401,19 @@ mod tests {
     #[test]
     fn with_every_other_buffer_held_the_capture_drops_until_one_is_released() {
         let mut slots = Slots::<3>::new();
-        slots.finish(1);
+        slots.finish(1, 0);
         let a = slots.take(None).unwrap();
-        slots.finish(2);
+        slots.finish(2, 0);
         let b = slots.take(Some(a.sequence)).unwrap();
         let filling = slots.filling();
-        assert_eq!(slots.finish(3), filling);
+        assert_eq!(slots.finish(3, 0), filling);
         assert_eq!(
             (slots.dropped, slots.latest().unwrap().sequence),
             (1, b.sequence)
         );
         check(&slots, &[a.slot, b.slot]);
         slots.release(a.slot);
-        assert_eq!(slots.finish(4), a.slot);
+        assert_eq!(slots.finish(4, 0), a.slot);
         assert_eq!(slots.latest().unwrap().len, 4);
         check(&slots, &[b.slot]);
     }
