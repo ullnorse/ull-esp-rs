@@ -182,6 +182,7 @@ async fn start(
         AccessPointNetwork {
             ip: SETUP_IP,
             gateway: Gateway::Board,
+            channel: 1,
         },
         &RESOURCES,
         seed,

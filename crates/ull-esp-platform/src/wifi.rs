@@ -120,6 +120,8 @@ pub struct AccessPointNetwork {
     pub ip: Ipv4Address,
     /// What DHCP tells clients about reaching other networks.
     pub gateway: Gateway,
+    /// The 2.4 GHz channel, 1 to 11 in every country.
+    pub channel: u8,
 }
 
 /// Opens a WPA2 network named and protected by `config`, with the board at a
@@ -167,7 +169,9 @@ pub(crate) fn open_access_point<const SOCKETS: usize>(
     seed: u64,
 ) -> Result<Stack<'static>, EspError> {
     controller.set_config(&WifiConfiguration::AccessPoint(
-        config.with_max_connections(MAX_CLIENTS),
+        config
+            .with_channel(network.channel)
+            .with_max_connections(MAX_CLIENTS),
     ))?;
     let (stack, runner) = embassy_net::new(
         WifiDevice::access_point(),
