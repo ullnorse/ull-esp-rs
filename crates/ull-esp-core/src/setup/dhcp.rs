@@ -1,8 +1,9 @@
-//! A DHCP server for the few phones that join the setup network.
+//! A DHCP server for the few phones that join the board's own network.
 //!
-//! The board is the router and DNS server at `.1`; clients get `.2` to `.9`
-//! of the same /24. Each MAC keeps its address until the table is full, then
-//! the oldest entry is reused.
+//! The board is at `.1`; clients get `.2` to `.9` of the same /24. Each MAC
+//! keeps its address until the table is full, then the oldest entry is
+//! reused. [`Gateway`] says whether the reply also names the board as router
+//! and DNS server.
 
 use core::fmt::Write as _;
 use core::net::Ipv4Addr;
@@ -36,17 +37,43 @@ const OPT_SERVER_ID: u8 = 54;
 const OPT_CAPTIVE_PORTAL: u8 = 114;
 const OPT_END: u8 = 255;
 
+/// What a reply says about the way out of the board's network.
+#[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
+pub enum Gateway {
+    /// The board is the router, the DNS server and the captive portal: what
+    /// setup mode wants, with a DNS server that answers every name.
+    #[default]
+    Board,
+    /// No router, DNS or captive portal option, even when the client asks
+    /// for them. The client then has a route to this /24 only, so it has no
+    /// reason to send its other traffic here.
+    ///
+    /// RFC 2131 allows it: Table 3 requires only the lease time, message type
+    /// and server identifier in an offer, and §4.3.1 says the server "MUST
+    /// NOT return a value" for a requested parameter it has no value for. How
+    /// a given phone treats such a network is up to the phone.
+    None,
+}
+
 pub struct DhcpServer {
     ip: Ipv4Addr,
+    gateway: Gateway,
     leases: [Option<[u8; 6]>; LEASES],
     next: usize,
 }
 
 impl DhcpServer {
-    /// `ip` is the board's own address; it must end in `.1`.
+    /// `ip` is the board's own address; it must end in `.1`. Replies name
+    /// the board as [`Gateway::Board`].
     pub const fn new(ip: Ipv4Addr) -> Self {
+        Self::with_gateway(ip, Gateway::Board)
+    }
+
+    /// As [`Self::new`], with a choice of [`Gateway`].
+    pub const fn with_gateway(ip: Ipv4Addr, gateway: Gateway) -> Self {
         Self {
             ip,
+            gateway,
             leases: [None; LEASES],
             next: 0,
         }
@@ -136,6 +163,8 @@ impl DhcpServer {
         if kind != NAK {
             writer.put(OPT_LEASE_TIME, &LEASE_SECONDS.to_be_bytes());
             writer.put(OPT_SUBNET, &[255, 255, 255, 0]);
+        }
+        if kind != NAK && self.gateway == Gateway::Board {
             writer.put(OPT_ROUTER, &ip);
             writer.put(OPT_DNS, &ip);
             let mut url = Text::<23>::empty();
@@ -239,6 +268,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!((kind, acked), (ACK, offered));
+    }
+
+    /// Pins the bytes of the setup mode reply.
+    #[test]
+    fn the_default_reply_names_the_board_as_gateway() {
+        let mut server = DhcpServer::new(SERVER);
+        let (_, _, reply) = answer(&mut server, &request(MAC, DISCOVER, &[])).unwrap();
+        let mut options = vec![53, 1, OFFER, 54, 4, 192, 168, 4, 1];
+        options.extend([51, 4, 0, 0, 0x0E, 0x10, 1, 4, 255, 255, 255, 0]);
+        options.extend([3, 4, 192, 168, 4, 1, 6, 4, 192, 168, 4, 1, 114, 19]);
+        options.extend(b"http://192.168.4.1/");
+        options.push(255);
+        let (written, padding) = reply[OPTIONS_START..].split_at(options.len());
+        assert_eq!(written, options);
+        assert!(padding.iter().all(|&byte| byte == 0));
+        assert_eq!(reply.len(), 300);
+    }
+
+    #[test]
+    fn without_a_gateway_the_reply_has_no_way_out_even_when_asked() {
+        let mut server = DhcpServer::with_gateway(SERVER, Gateway::None);
+        // Parameter request list (55): mask, router, DNS, captive portal.
+        let asked: [(u8, &[u8]); 1] = [(55, &[1, 3, 6, 114])];
+        for kind in [DISCOVER, REQUEST] {
+            let (_, ip, reply) = answer(&mut server, &request(MAC, kind, &asked)).unwrap();
+            assert_eq!(ip, Ipv4Addr::new(192, 168, 4, 2));
+            let options = &reply[OPTIONS_START..];
+            for code in [OPT_ROUTER, OPT_DNS, OPT_CAPTIVE_PORTAL] {
+                assert_eq!(option(options, code), None);
+            }
+            assert_eq!(option(options, OPT_SUBNET), Some(&[255, 255, 255, 0][..]));
+            assert_eq!(option(options, OPT_LEASE_TIME), Some(&[0, 0, 14, 16][..]));
+            assert_eq!(option(options, OPT_SERVER_ID), Some(&SERVER.octets()[..]));
+        }
     }
 
     #[test]
