@@ -486,9 +486,9 @@ impl StreamFrame<'_> {
                 shared.borrow_mut().stream_waiters.register(cx.waker());
                 atomics
                     .wake_at
-                    .store(cursor.saturating_add(min_chunk), Ordering::Release);
+                    .fetch_min(cursor.saturating_add(min_chunk), Ordering::SeqCst);
+                fence(Ordering::SeqCst);
                 if let Some(ready) = check_ready(cursor) {
-                    atomics.wake_at.store(usize::MAX, Ordering::Relaxed);
                     Poll::Ready(ready)
                 } else {
                     Poll::Pending
@@ -964,6 +964,7 @@ extern "C" fn i2s0_handler() {
                         isr.write_pos += n;
                         let atomics = &SLOT_ATOMICS[fill.slot];
                         atomics.len.store(isr.write_pos, Ordering::Release);
+                        fence(Ordering::SeqCst);
                         if !isr.stream_published && isr.write_pos >= STREAM_CHUNK_MIN {
                             isr.stream_published = true;
                             isr.last_wake_pos = isr.write_pos;

@@ -492,13 +492,19 @@ impl<const N: usize> Slots<N> {
         self.filling
     }
 
+    fn pin_reader(&mut self, slot: usize) {
+        self.readers[slot] = self.readers[slot]
+            .checked_add(1)
+            .expect("slot reader refcount overflow");
+    }
+
     /// A reader takes the newest finished frame if it is newer than `seen`
     /// (`None` for any). Hand it back with [`Self::release`].
     pub fn take(&mut self, seen: Option<u32>) -> Option<Finished> {
         let latest = self
             .latest
             .filter(|f| seen.is_none_or(|s| is_newer(f.sequence, s)))?;
-        self.readers[latest.slot] += 1;
+        self.pin_reader(latest.slot);
         self.taken = true;
         Some(latest)
     }
@@ -511,7 +517,7 @@ impl<const N: usize> Slots<N> {
             .active
             .filter(|a| seen.is_none_or(|s| is_newer(a.sequence, s)))
         {
-            self.readers[active.slot] += 1;
+            self.pin_reader(active.slot);
             self.active_taken = true;
             return Some(Streaming {
                 slot: active.slot,
@@ -523,7 +529,7 @@ impl<const N: usize> Slots<N> {
         let latest = self
             .latest
             .filter(|f| self.active.is_none() && seen.is_none_or(|s| is_newer(f.sequence, s)))?;
-        self.readers[latest.slot] += 1;
+        self.pin_reader(latest.slot);
         self.taken = true;
         Some(Streaming {
             slot: latest.slot,
@@ -535,7 +541,9 @@ impl<const N: usize> Slots<N> {
 
     /// A reader is done with `slot`.
     pub fn release(&mut self, slot: usize) {
-        self.readers[slot] -= 1;
+        self.readers[slot] = self.readers[slot]
+            .checked_sub(1)
+            .expect("slot reader refcount underflow");
     }
 }
 
@@ -868,5 +876,15 @@ mod tests {
         let s4 = slots.take_stream(Some(3)).unwrap();
         assert_eq!((s4.sequence, s4.finished_len), (4, Some(8192)));
         slots.release(s4.slot);
+    }
+
+    #[test]
+    #[should_panic(expected = "slot reader refcount overflow")]
+    fn reader_refcount_overflow_panics_instead_of_wrapping() {
+        let mut slots = Slots::<3>::new();
+        slots.finish(1, 0);
+        for _ in 0..=u8::MAX {
+            let _ = slots.take(None).unwrap();
+        }
     }
 }
