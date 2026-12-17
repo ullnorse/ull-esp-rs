@@ -10,9 +10,21 @@ pub fn max_clock_config() -> esp_hal::Config {
 /// Starts logging over the serial port, in esp-println's line format.
 pub fn init_logger(level: log::LevelFilter) {
     static LOGGER: Logger = Logger;
+    #[cfg(target_has_atomic = "ptr")]
     if log::set_logger(&LOGGER).is_ok() {
         log::set_max_level(level);
     }
+    #[cfg(not(target_has_atomic = "ptr"))]
+    #[allow(unsafe_code)]
+    esp_println::with(|_| {
+        // SAFETY: single-core target (`riscv32imc`) with interrupts masked by
+        // `esp_println::with`.
+        unsafe {
+            if log::set_logger_racy(&LOGGER).is_ok() {
+                log::set_max_level_racy(level);
+            }
+        }
+    });
 }
 
 /// esp-println's own logger writes a whole line with interrupts off, 13 ms
@@ -120,6 +132,167 @@ pub fn main_stack_peak() -> (usize, usize) {
         word = word.wrapping_add(1);
     }
     (top - word.addr(), top - end)
+}
+
+#[cfg(any(feature = "esp32", feature = "esp32s3"))]
+pub use second_core::{app_stack_peak, start_second_core, start_second_core_with_setup};
+
+#[cfg(any(feature = "esp32", feature = "esp32s3"))]
+mod second_core {
+    use core::alloc::Layout;
+    use core::mem::ManuallyDrop;
+    use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize, Ordering};
+
+    use embassy_executor::Spawner;
+    use esp_alloc::MemoryCapability;
+    use esp_hal::peripherals::CPU_CTRL;
+    use esp_hal::system::Stack;
+    use esp_rtos::embassy::Executor;
+    use static_cell::StaticCell;
+
+    use super::PAINT;
+
+    const PHASE_IDLE: u8 = 0;
+    const PHASE_STARTING: u8 = 1;
+    const PHASE_IN_RAM: u8 = 2;
+    const PHASE_RELEASED: u8 = 3;
+
+    static PHASE: AtomicU8 = AtomicU8::new(PHASE_IDLE);
+    static PAYLOAD: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+    static APP_STACK_END: AtomicPtr<u32> = AtomicPtr::new(core::ptr::null_mut());
+    static APP_STACK_TOP: AtomicUsize = AtomicUsize::new(0);
+
+    /// Paints the second core's stack and holds the core in internal IRAM until
+    /// `setup` finishes on the first core. Keeping the second core unstalled in
+    /// IRAM with its cache enabled lets classic-ESP32 PSRAM bring-up configure
+    /// `SPI0`/`SPI1`, probe all 4 MiB in `Evenodd`/`LowHigh` mode, and arm the
+    /// WDT-3.15 cache-livelock workaround without a concurrent flash fetch.
+    #[esp_hal::ram]
+    #[allow(unsafe_code)]
+    fn wait_in_ram_for_setup(end: *mut u32, top: usize) {
+        let here = core::hint::black_box(0u32);
+        let below = core::ptr::from_ref(&here).addr().saturating_sub(256);
+        let mut word = end.wrapping_add(16);
+        while word.addr() < below {
+            // SAFETY: unused, aligned word of the second core's stack below this
+            // frame and above `ESP_HAL_CONFIG_STACK_GUARD_OFFSET` (60 by default).
+            unsafe { word.write_volatile(PAINT) };
+            word = word.wrapping_add(1);
+        }
+        APP_STACK_TOP.store(top, Ordering::Release);
+        PHASE.store(PHASE_IN_RAM, Ordering::Release);
+        while PHASE.load(Ordering::Acquire) != PHASE_RELEASED {
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Starts `esp-rtos` and a thread-mode Embassy [`Executor`] on the second
+    /// core (`AppCpu`), allocating an aligned `STACK_BYTES` stack from the
+    /// internal SRAM heap without placing a large temporary on the first core's
+    /// stack.
+    pub fn start_second_core<const STACK_BYTES: usize>(
+        cpu_ctrl: CPU_CTRL<'static>,
+        init: impl FnOnce(Spawner) + Send + 'static,
+    ) {
+        start_second_core_with_setup::<STACK_BYTES, (), ()>(
+            cpu_ctrl,
+            || ((), ()),
+            move |spawner, ()| init(spawner),
+        );
+    }
+
+    /// Starts `esp-rtos` and a thread-mode Embassy [`Executor`] on the second
+    /// core (`AppCpu`), running `setup` on the first core while the second core
+    /// waits unstalled in internal IRAM with its cache enabled.
+    ///
+    /// `setup` returns `(R, S)`: `R` is returned to the first core and `S` is
+    /// handed to `init` on the second core.
+    #[allow(unsafe_code)]
+    pub fn start_second_core_with_setup<const STACK_BYTES: usize, R, S>(
+        cpu_ctrl: CPU_CTRL<'static>,
+        setup: impl FnOnce() -> (R, S),
+        init: impl FnOnce(Spawner, S) + Send + 'static,
+    ) -> R
+    where
+        S: Send + 'static,
+    {
+        const {
+            assert!(
+                STACK_BYTES >= 2048 && STACK_BYTES.is_multiple_of(16),
+                "second-core stack must be at least 2048 bytes and 16-byte aligned"
+            );
+        }
+        assert!(
+            PHASE
+                .compare_exchange(
+                    PHASE_IDLE,
+                    PHASE_STARTING,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_ok(),
+            "second core already started"
+        );
+
+        let layout = Layout::new::<Stack<STACK_BYTES>>();
+        // SAFETY: `layout` has non-zero size (`STACK_BYTES >= 2048`) and 16-byte
+        // alignment; `Stack<STACK_BYTES>` wraps `MaybeUninit<[u8; STACK_BYTES]>`,
+        // so raw internal SRAM is valid for `'static`.
+        let stack: &'static mut Stack<STACK_BYTES> = unsafe {
+            let raw = esp_alloc::HEAP.alloc_caps(MemoryCapability::Internal.into(), layout);
+            assert!(
+                !raw.is_null(),
+                "not enough internal heap for second-core stack"
+            );
+            &mut *raw.cast::<Stack<STACK_BYTES>>()
+        };
+        let end = stack.bottom();
+        let top = stack.top().addr();
+        APP_STACK_END.store(end, Ordering::Relaxed);
+
+        esp_rtos::start_second_core(cpu_ctrl, stack, move || {
+            static EXECUTOR: StaticCell<Executor> = StaticCell::new();
+            wait_in_ram_for_setup(APP_STACK_END.load(Ordering::Relaxed), top);
+            let ptr = PAYLOAD.swap(core::ptr::null_mut(), Ordering::AcqRel);
+            // SAFETY: the first core wrote a valid `ManuallyDrop<S>` to `ptr`
+            // before storing `PHASE_RELEASED` and waits until `PAYLOAD` is
+            // cleared before returning from `start_second_core_with_setup`.
+            let payload = unsafe { ManuallyDrop::take(&mut *ptr.cast::<ManuallyDrop<S>>()) };
+            EXECUTOR
+                .init(Executor::new())
+                .run(move |spawner| init(spawner, payload));
+        });
+
+        while PHASE.load(Ordering::Acquire) != PHASE_IN_RAM {
+            core::hint::spin_loop();
+        }
+        let (out, payload) = setup();
+        let mut slot = ManuallyDrop::new(payload);
+        PAYLOAD.store((&raw mut slot).cast::<()>(), Ordering::Release);
+        PHASE.store(PHASE_RELEASED, Ordering::Release);
+        while !PAYLOAD.load(Ordering::Acquire).is_null() {
+            core::hint::spin_loop();
+        }
+        out
+    }
+
+    /// The deepest second-core main-stack use since [`start_second_core`]
+    /// painted it, and the stack's size, in bytes; `(0, 0)` before the second
+    /// core starts.
+    #[allow(unsafe_code)]
+    pub fn app_stack_peak() -> (usize, usize) {
+        let top = APP_STACK_TOP.load(Ordering::Acquire);
+        if top == 0 {
+            return (0, 0);
+        }
+        let end = APP_STACK_END.load(Ordering::Relaxed);
+        let mut word = end.wrapping_add(16);
+        // SAFETY: aligned words inside the second core's `'static` stack.
+        while word.addr() < top && unsafe { word.read_volatile() } == PAINT {
+            word = word.wrapping_add(1);
+        }
+        (top - word.addr(), top - end.addr())
+    }
 }
 
 /// Runs the app: paints the main stack for [`main_stack_peak`], starts logging, calls `app`, and when it fails logs the

@@ -29,6 +29,7 @@ mod setup;
 mod wifi;
 
 use esp_hal::peripherals as p;
+pub use esp_hal::psram::PsramVaddrMode;
 use ull_esp_platform::flash::Flash;
 use ull_esp_platform::watchdog::Watchdog;
 
@@ -50,7 +51,8 @@ pub struct SdPins {
 }
 
 /// The peripherals the ESP32-CAM mapping uses. Build it with
-/// [`take_board!`], which moves only these fields out of `Peripherals`.
+/// [`board_parts!`] or [`take_board!`], which move only these fields out of
+/// `Peripherals`.
 pub struct BoardParts {
     pub timg1: p::TIMG1<'static>,
     pub flash: p::FLASH<'static>,
@@ -62,20 +64,13 @@ pub struct BoardParts {
     pub sd: SdPins,
 }
 
-/// Moves the board's peripherals out of a `Peripherals` value and builds a
-/// [`Board`]. Every other field stays usable afterwards. Adds PSRAM to the
-/// heap; the async runtime is not part of the board.
-///
-/// ```ignore
-/// let peripherals = esp_hal::init(Board::default_config());
-/// ull_esp_platform::runtime::init_default_heap();
-/// ull_esp_platform::runtime::start(peripherals.TIMG0);
-/// let board = ull_esp_board_esp32_cam::take_board!(peripherals);
-/// ```
+/// Moves the board's peripherals out of a `Peripherals` value into a
+/// [`BoardParts`] without initializing PSRAM yet. Every other field (such as
+/// `TIMG0`, `CPU_CTRL` and `MCPWM0`) stays usable afterwards.
 #[macro_export]
-macro_rules! take_board {
+macro_rules! board_parts {
     ($peripherals:ident) => {
-        $crate::Board::from_parts($crate::BoardParts {
+        $crate::BoardParts {
             timg1: $peripherals.TIMG1,
             flash: $peripherals.FLASH,
             wifi: $peripherals.WIFI,
@@ -112,13 +107,39 @@ macro_rules! take_board {
                 d2: $peripherals.GPIO12,
                 d3: $peripherals.GPIO13,
             },
-        })
+        }
+    };
+}
+
+/// Moves the board's peripherals out of a `Peripherals` value and builds a
+/// [`Board`]. Every other field stays usable afterwards. Adds PSRAM to the
+/// heap; the async runtime is not part of the board.
+///
+/// Pass a [`PsramVaddrMode`] as the second argument after starting `AppCpu` to
+/// map all 4 MiB of PSRAM coherently across both cores.
+///
+/// ```ignore
+/// let peripherals = esp_hal::init(Board::default_config());
+/// ull_esp_platform::runtime::init_default_heap();
+/// ull_esp_platform::runtime::start(peripherals.TIMG0);
+/// let board = ull_esp_board_esp32_cam::take_board!(peripherals);
+/// ```
+#[macro_export]
+macro_rules! take_board {
+    ($peripherals:ident) => {
+        $crate::Board::from_parts($crate::board_parts!($peripherals))
+    };
+    ($peripherals:ident, $psram_vaddr_mode:expr) => {
+        $crate::Board::from_parts_with_psram($crate::board_parts!($peripherals), $psram_vaddr_mode)
     };
 }
 
 /// The board's resources. Each field is moved out at most once.
 pub struct Board {
-    /// TIMG1, for the task and hardware watchdog.
+    /// TIMG1, for the task and hardware watchdog in single-core builds. Leave
+    /// unstarted when both cores and PSRAM are active on ESP32 v3.0/v3.1,
+    /// where `esp-hal` uses `TIMG1`'s MWDT for the WDT-3.15 cache-livelock
+    /// workaround.
     pub watchdog: Watchdog,
     pub flash: Flash,
     pub wifi: Wifi,
@@ -146,18 +167,30 @@ impl Board {
         ull_esp_platform::runtime::max_clock_config()
     }
 
-    /// Adds PSRAM to the heap (as `MemoryCapability::External`, after the
-    /// internal region, so small allocations stay internal) and maps the
-    /// rest. PSRAM is mapped in `Normal` mode, through the PRO CPU's cache
-    /// only: esp-hal's default `LowHigh` puts the high 2 MB behind the APP
-    /// CPU's cache, which is off while that core is not started, and the
-    /// size probe then finds 2 MB of the 4 MB.
+    /// Single-core [`Self::from_parts_with_psram`] using
+    /// [`PsramVaddrMode::Normal`], through the PRO CPU's cache only:
+    /// `esp-hal`'s default `LowHigh` and `Evenodd` route half of PSRAM through
+    /// the APP CPU's cache, which is off while that core is not started.
     pub fn from_parts(parts: BoardParts) -> Self {
+        Self::from_parts_with_psram(parts, PsramVaddrMode::Normal)
+    }
+
+    /// Adds PSRAM to the heap (as `MemoryCapability::External`, after the
+    /// internal region, so small allocations stay internal) with the requested
+    /// [`PsramVaddrMode`] and maps the board's peripherals.
+    ///
+    /// For dual-core coherent PSRAM ([`PsramVaddrMode::Evenodd`] or
+    /// [`PsramVaddrMode::LowHigh`]), start `AppCpu` first and call this while
+    /// `AppCpu` waits unstalled in internal IRAM with its cache enabled (see
+    /// [`ull_esp_platform::runtime::start_second_core_with_setup`]), so all
+    /// 4 MiB probe cleanly and `esp-hal` arms its `TIMG1` WDT-3.15 cache
+    /// livelock workaround.
+    pub fn from_parts_with_psram(parts: BoardParts, psram_vaddr_mode: PsramVaddrMode) -> Self {
         esp_alloc::psram_allocator!(
             parts.psram,
             esp_hal::psram,
             esp_hal::psram::PsramConfig {
-                psram_vaddr_mode: esp_hal::psram::PsramVaddrMode::Normal,
+                psram_vaddr_mode,
                 ..Default::default()
             }
         );
