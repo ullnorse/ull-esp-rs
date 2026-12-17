@@ -46,6 +46,7 @@ pub(crate) fn access_point_configuration(
     }
     Ok(AccessPointConfig::default()
         .with_ssid(Ssid::try_from(config.ssid)?)
+        .with_dtim_period(1)
         .with_authentication(AuthenticationMethodConfig::Wpa2Personal(
             Password::try_from(config.password)?,
         )))

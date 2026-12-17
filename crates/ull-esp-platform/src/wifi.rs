@@ -9,7 +9,10 @@ use embassy_net::{
 use embassy_time::{Duration, Timer};
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::ap::{AccessPointConfig, EventInfo};
-use esp_radio::wifi::{Config as WifiConfiguration, Interface as WifiDevice, WifiController};
+use esp_radio::wifi::{
+    Bandwidth, Config as WifiConfiguration, ControllerConfig, Interface as WifiDevice,
+    WifiController, WifiError,
+};
 use static_cell::StaticCell;
 use ull_esp_core::setup::dhcp;
 pub use ull_esp_core::setup::dhcp::Gateway;
@@ -21,6 +24,7 @@ pub type WifiRunner = embassy_net::Runner<'static, WifiDevice>;
 
 pub struct StationNetworkConfig {
     stack: NetConfig,
+    max_tx_power_qdbm: Option<i8>,
 }
 
 pub struct WifiStackParts {
@@ -49,7 +53,10 @@ impl<const SOCKETS: usize> Default for WifiStackResources<SOCKETS> {
 
 impl StationNetworkConfig {
     pub fn new(stack: NetConfig) -> Self {
-        Self { stack }
+        Self {
+            stack,
+            max_tx_power_qdbm: None,
+        }
     }
 
     pub fn dhcpv4() -> Self {
@@ -58,6 +65,12 @@ impl StationNetworkConfig {
 
     pub fn ipv4_static(config: StaticConfigV4) -> Self {
         Self::new(NetConfig::ipv4_static(config))
+    }
+
+    /// Caps transmit power in 0.25 dBm steps (`8..=84`, i.e. 2..=21 dBm).
+    pub fn with_max_tx_power_qdbm(mut self, qdbm: i8) -> Self {
+        self.max_tx_power_qdbm = Some(qdbm);
+        self
     }
 }
 
@@ -106,8 +119,10 @@ pub fn start_station<const SOCKETS: usize>(
     net_config: StationNetworkConfig,
     resources: &'static WifiStackResources<SOCKETS>,
 ) -> Result<Stack<'static>, EspError> {
+    let max_tx_power_qdbm = net_config.max_tx_power_qdbm;
     let mut parts = init_station(wifi, random_seed(), resources, net_config)?;
     configure(&mut parts.controller, config)?;
+    tune_radio(&mut parts.controller, false, max_tx_power_qdbm)?;
     spawner.spawn(connection_task(parts.controller).map_err(|_| EspError::TaskSpawn("wifi"))?);
     spawner.spawn(runner_task(parts.runner).map_err(|_| EspError::TaskSpawn("net"))?);
     Ok(parts.stack)
@@ -122,15 +137,34 @@ pub struct AccessPointNetwork {
     pub gateway: Gateway,
     /// The 2.4 GHz channel, 1 to 11 in every country.
     pub channel: u8,
+    /// Optional transmit power cap in 0.25 dBm steps (`8..=84`, i.e. 2..=21 dBm).
+    pub max_tx_power_qdbm: Option<i8>,
+}
+
+impl AccessPointNetwork {
+    pub const fn new(ip: Ipv4Address, gateway: Gateway, channel: u8) -> Self {
+        Self {
+            ip,
+            gateway,
+            channel,
+            max_tx_power_qdbm: None,
+        }
+    }
+
+    /// Caps transmit power in 0.25 dBm steps (`8..=84`, i.e. 2..=21 dBm).
+    pub const fn with_max_tx_power_qdbm(mut self, qdbm: i8) -> Self {
+        self.max_tx_power_qdbm = Some(qdbm);
+        self
+    }
 }
 
 /// Opens a WPA2 network named and protected by `config`, with the board at a
 /// fixed address and a DHCP server, and returns the stack. Takes one of the
 /// `SOCKETS` for DHCP. Clients joining and leaving are logged.
 ///
-/// There is no DNS server. The signal strength of a client is not available:
-/// esp-radio 1.0.0-rc.0 reports only a client's MAC address and association
-/// ID, and [`rssi_dbm`] stays `None`.
+/// There is no DNS server. [`access_point_rssi_dbm`] reports the signal
+/// strength of joined clients; [`rssi_dbm`] is for a station link and stays
+/// `None`.
 ///
 /// # Errors
 ///
@@ -143,16 +177,12 @@ pub fn start_access_point<const SOCKETS: usize>(
     network: AccessPointNetwork,
     resources: &'static WifiStackResources<SOCKETS>,
 ) -> Result<Stack<'static>, EspError> {
-    let config = access_point_configuration(config)?;
-    let mut controller = WifiController::new(wifi, Default::default())?;
-    let stack = open_access_point(
-        spawner,
-        &mut controller,
-        config,
-        network,
-        resources,
-        random_seed(),
-    )?;
+    let config = prepare_access_point_config(access_point_configuration(config)?, network);
+    let controller_config =
+        ControllerConfig::default().with_initial_config(WifiConfiguration::AccessPoint(config));
+    let mut controller = WifiController::new(wifi, controller_config)?;
+    tune_radio(&mut controller, true, network.max_tx_power_qdbm)?;
+    let stack = start_access_point_stack(spawner, network, resources, random_seed())?;
     spawner.spawn(clients_task(controller).map_err(|_| EspError::TaskSpawn("wifi"))?);
     Ok(stack)
 }
@@ -169,10 +199,28 @@ pub(crate) fn open_access_point<const SOCKETS: usize>(
     seed: u64,
 ) -> Result<Stack<'static>, EspError> {
     controller.set_config(&WifiConfiguration::AccessPoint(
-        config
-            .with_channel(network.channel)
-            .with_max_connections(MAX_CLIENTS),
+        prepare_access_point_config(config, network),
     ))?;
+    tune_radio(controller, true, network.max_tx_power_qdbm)?;
+    start_access_point_stack(spawner, network, resources, seed)
+}
+
+fn prepare_access_point_config(
+    config: AccessPointConfig,
+    network: AccessPointNetwork,
+) -> AccessPointConfig {
+    config
+        .with_channel(network.channel)
+        .with_max_connections(MAX_CLIENTS)
+        .with_dtim_period(1)
+}
+
+fn start_access_point_stack<const SOCKETS: usize>(
+    spawner: Spawner,
+    network: AccessPointNetwork,
+    resources: &'static WifiStackResources<SOCKETS>,
+    seed: u64,
+) -> Result<Stack<'static>, EspError> {
     let (stack, runner) = embassy_net::new(
         WifiDevice::access_point(),
         NetConfig::ipv4_static(StaticConfigV4 {
@@ -186,6 +234,23 @@ pub(crate) fn open_access_point<const SOCKETS: usize>(
     spawner.spawn(runner_task(runner).map_err(|_| EspError::TaskSpawn("net"))?);
     spawner.spawn(dhcp_task(stack, network).map_err(|_| EspError::TaskSpawn("dhcp"))?);
     Ok(stack)
+}
+
+/// Locks 2.4 GHz to 20 MHz (`HT20`) and applies an optional transmit power cap.
+fn tune_radio(
+    controller: &mut WifiController<'static>,
+    access_point: bool,
+    max_tx_power_qdbm: Option<i8>,
+) -> Result<(), EspError> {
+    match controller.bandwidths() {
+        Ok(bw) => controller.set_bandwidths(bw.with_2_4(Bandwidth::_20MHz))?,
+        Err(WifiError::Other) => sys::set_20mhz_bandwidth(access_point)?,
+        Err(err) => return Err(err.into()),
+    }
+    if let Some(qdbm) = max_tx_power_qdbm {
+        controller.set_max_tx_power(qdbm)?;
+    }
+    Ok(())
 }
 
 /// Clients that can be joined at once.
@@ -268,6 +333,13 @@ pub fn rssi_dbm() -> Option<i32> {
     }
 }
 
+/// Signal strength in dBm of the weakest client joined to the board's access
+/// point, or `None` when no client is associated or the radio has not measured
+/// a non-zero RSSI yet.
+pub fn access_point_rssi_dbm() -> Option<i8> {
+    sys::access_point_rssi_dbm()
+}
+
 fn sample_rssi(controller: &WifiController<'static>) {
     RSSI_DBM.store(controller.rssi().unwrap_or(0), Ordering::Relaxed);
 }
@@ -307,4 +379,96 @@ pub async fn connection_task(mut controller: WifiController<'static>) {
 #[embassy_executor::task]
 pub async fn runner_task(mut runner: WifiRunner) {
     runner.run().await;
+}
+
+#[allow(unsafe_code)]
+mod sys {
+    use core::ffi::{c_int, c_uint};
+
+    use esp_radio::wifi::WifiError;
+
+    const WIFI_IF_STA: c_uint = 0;
+    const WIFI_IF_AP: c_uint = 1;
+    const WIFI_BW20: c_uint = 1;
+
+    /// Matches `ESP_WIFI_MAX_CONN_NUM` in `esp-wifi-sys-*` (`15` on ESP32/S3,
+    /// `10` on C3/C6).
+    #[cfg(any(feature = "esp32", feature = "esp32s3"))]
+    const MAX_STA_LIST: usize = 15;
+    #[cfg(not(any(feature = "esp32", feature = "esp32s3")))]
+    const MAX_STA_LIST: usize = 10;
+
+    #[repr(C, align(4))]
+    #[derive(Copy, Clone)]
+    struct WifiStaInfo {
+        mac: [u8; 6],
+        rssi: i8,
+        _pad: u8,
+        _flags: u32,
+    }
+
+    impl WifiStaInfo {
+        const ZERO: Self = Self {
+            mac: [0; 6],
+            rssi: 0,
+            _pad: 0,
+            _flags: 0,
+        };
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct WifiStaList {
+        sta: [WifiStaInfo; MAX_STA_LIST],
+        num: c_int,
+    }
+
+    #[repr(C)]
+    struct WifiBandwidths {
+        ghz_2g: c_uint,
+        ghz_5g: c_uint,
+    }
+
+    unsafe extern "C" {
+        fn esp_wifi_ap_get_sta_list(sta: *mut WifiStaList) -> c_int;
+        fn esp_wifi_set_bandwidths(ifx: c_uint, bw: *mut WifiBandwidths) -> c_int;
+    }
+
+    pub(super) fn set_20mhz_bandwidth(access_point: bool) -> Result<(), WifiError> {
+        let ifx = if access_point {
+            WIFI_IF_AP
+        } else {
+            WIFI_IF_STA
+        };
+        let mut bw = WifiBandwidths {
+            ghz_2g: WIFI_BW20,
+            ghz_5g: 0,
+        };
+        let rc = unsafe { esp_wifi_set_bandwidths(ifx, &raw mut bw) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(WifiError::Other)
+        }
+    }
+
+    pub(super) fn access_point_rssi_dbm() -> Option<i8> {
+        let mut list = WifiStaList {
+            sta: [WifiStaInfo::ZERO; MAX_STA_LIST],
+            num: 0,
+        };
+        let rc = unsafe { esp_wifi_ap_get_sta_list(&raw mut list) };
+        if rc != 0 {
+            return None;
+        }
+        let count = usize::try_from(list.num).ok()?.min(MAX_STA_LIST);
+        if count == 0 {
+            return None;
+        }
+        list.sta[..count]
+            .iter()
+            .map(|sta| sta.rssi)
+            .filter(|&rssi| rssi != 0)
+            .min()
+    }
 }

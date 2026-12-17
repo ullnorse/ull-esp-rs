@@ -179,11 +179,7 @@ async fn start(
         spawner,
         &mut controller,
         AccessPointConfig::default().with_ssid(ssid),
-        AccessPointNetwork {
-            ip: SETUP_IP,
-            gateway: Gateway::Board,
-            channel: 1,
-        },
+        AccessPointNetwork::new(SETUP_IP, Gateway::Board, 1),
         &RESOURCES,
         seed,
     )?;
