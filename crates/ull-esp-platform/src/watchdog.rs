@@ -92,11 +92,20 @@ impl Watchdog {
 }
 
 /// Starts the watchdog task and the hardware watchdog.
+///
+/// On `esp32`, panics if `TIMG1`'s MWDT is already enabled (for instance by
+/// `esp-hal`'s WDT-3.15 dual-core PSRAM cache-livelock workaround) so starting
+/// the application watchdog cannot disarm it.
 pub fn start(
     spawner: Spawner,
     timg1: TIMG1<'static>,
     pulses: &'static [&'static Pulse],
 ) -> Result<(), EspError> {
+    #[cfg(feature = "esp32")]
+    assert!(
+        !TIMG1::regs().wdtconfig0().read().wdt_en().bit_is_set(),
+        "TIMG1 watchdog is already enabled (esp-hal WDT-3.15 dual-core PSRAM cache-livelock workaround); do not start Watchdog on TIMG1"
+    );
     // Read the last restart before anything can leave a new note.
     let _ = restart::last();
     let mut wdt = TimerGroup::new(timg1).wdt;

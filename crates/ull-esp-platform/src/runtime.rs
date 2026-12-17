@@ -159,7 +159,7 @@ mod second_core {
 
     static PHASE: AtomicU8 = AtomicU8::new(PHASE_IDLE);
     static PAYLOAD: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
-    static APP_STACK_END: AtomicPtr<u32> = AtomicPtr::new(core::ptr::null_mut());
+    static APP_STACK_END: AtomicUsize = AtomicUsize::new(0);
     static APP_STACK_TOP: AtomicUsize = AtomicUsize::new(0);
 
     /// Paints the second core's stack and holds the core in internal IRAM until
@@ -167,11 +167,12 @@ mod second_core {
     /// IRAM with its cache enabled lets classic-ESP32 PSRAM bring-up configure
     /// `SPI0`/`SPI1`, probe all 4 MiB in `Evenodd`/`LowHigh` mode, and arm the
     /// WDT-3.15 cache-livelock workaround without a concurrent flash fetch.
-    #[esp_hal::ram]
+    #[esp_hal::ram(unstable(checked))]
     #[allow(unsafe_code)]
-    fn wait_in_ram_for_setup(end: *mut u32, top: usize) {
+    fn wait_in_ram_for_setup(base: usize, top: usize) {
         let here = core::hint::black_box(0u32);
         let below = core::ptr::from_ref(&here).addr().saturating_sub(256);
+        let end: *mut u32 = core::ptr::with_exposed_provenance_mut(base);
         let mut word = end.wrapping_add(16);
         while word.addr() < below {
             // SAFETY: unused, aligned word of the second core's stack below this
@@ -180,10 +181,26 @@ mod second_core {
             word = word.wrapping_add(1);
         }
         APP_STACK_TOP.store(top, Ordering::Release);
+
+        // Mask Level 1-3 interrupts locally on AppCpu (leaving Level-4
+        // `cache_livelock` unmasked, and never taking the global
+        // critical-section spinlock which would deadlock ProCpu) so no
+        // flash-resident RTOS/IPC/peripheral ISR runs while ProCpu's `setup`
+        // reconfigures SPI0/SPI1/PSRAM.
+        let ps: u32;
+        // SAFETY: `rsil 3` masks Level 1-3 interrupts on this core and returns
+        // the prior `PS`; `wsr.ps` + `rsync` restores it after the barrier.
+        unsafe { core::arch::asm!("rsil {0}, 3", out(reg) ps, options(nostack)) };
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+
         PHASE.store(PHASE_IN_RAM, Ordering::Release);
         while PHASE.load(Ordering::Acquire) != PHASE_RELEASED {
             core::hint::spin_loop();
         }
+
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+        // SAFETY: restores the `PS` captured by `rsil` above on the same core.
+        unsafe { core::arch::asm!("wsr.ps {0}", "rsync", in(reg) ps, options(nostack)) };
     }
 
     /// Starts `esp-rtos` and a thread-mode Embassy [`Executor`] on the second
@@ -203,10 +220,15 @@ mod second_core {
 
     /// Starts `esp-rtos` and a thread-mode Embassy [`Executor`] on the second
     /// core (`AppCpu`), running `setup` on the first core while the second core
-    /// waits unstalled in internal IRAM with its cache enabled.
+    /// waits unstalled in internal IRAM with its cache enabled and Level 1–3
+    /// interrupts masked locally.
     ///
     /// `setup` returns `(R, S)`: `R` is returned to the first core and `S` is
     /// handed to `init` on the second core.
+    ///
+    /// Because `AppCpu` has Level 1–3 interrupts masked during `setup`, `setup`
+    /// must not perform flash erase/write or `CpuControl::park_core` (which
+    /// rely on Level-1 IPC).
     #[allow(unsafe_code)]
     pub fn start_second_core_with_setup<const STACK_BYTES: usize, R, S>(
         cpu_ctrl: CPU_CTRL<'static>,
@@ -237,22 +259,25 @@ mod second_core {
         let layout = Layout::new::<Stack<STACK_BYTES>>();
         // SAFETY: `layout` has non-zero size (`STACK_BYTES >= 2048`) and 16-byte
         // alignment; `Stack<STACK_BYTES>` wraps `MaybeUninit<[u8; STACK_BYTES]>`,
-        // so raw internal SRAM is valid for `'static`.
-        let stack: &'static mut Stack<STACK_BYTES> = unsafe {
+        // so raw internal SRAM is valid for `'static`. We expose and record the
+        // allocation base and top before creating `&mut Stack<STACK_BYTES>` so
+        // Stacked Borrows provenance stays valid for `wait_in_ram_for_setup`
+        // and `app_stack_peak`.
+        let (stack, base, top): (&'static mut Stack<STACK_BYTES>, usize, usize) = unsafe {
             let raw = esp_alloc::HEAP.alloc_caps(MemoryCapability::Internal.into(), layout);
             assert!(
                 !raw.is_null(),
                 "not enough internal heap for second-core stack"
             );
-            &mut *raw.cast::<Stack<STACK_BYTES>>()
+            let base = raw.expose_provenance();
+            let top = base + STACK_BYTES;
+            (&mut *raw.cast::<Stack<STACK_BYTES>>(), base, top)
         };
-        let end = stack.bottom();
-        let top = stack.top().addr();
-        APP_STACK_END.store(end, Ordering::Relaxed);
+        APP_STACK_END.store(base, Ordering::Relaxed);
 
         esp_rtos::start_second_core(cpu_ctrl, stack, move || {
             static EXECUTOR: StaticCell<Executor> = StaticCell::new();
-            wait_in_ram_for_setup(APP_STACK_END.load(Ordering::Relaxed), top);
+            wait_in_ram_for_setup(base, top);
             let ptr = PAYLOAD.swap(core::ptr::null_mut(), Ordering::AcqRel);
             // SAFETY: the first core wrote a valid `ManuallyDrop<S>` to `ptr`
             // before storing `PHASE_RELEASED` and waits until `PAYLOAD` is
@@ -285,13 +310,14 @@ mod second_core {
         if top == 0 {
             return (0, 0);
         }
-        let end = APP_STACK_END.load(Ordering::Relaxed);
+        let base = APP_STACK_END.load(Ordering::Relaxed);
+        let end: *mut u32 = core::ptr::with_exposed_provenance_mut(base);
         let mut word = end.wrapping_add(16);
         // SAFETY: aligned words inside the second core's `'static` stack.
         while word.addr() < top && unsafe { word.read_volatile() } == PAINT {
             word = word.wrapping_add(1);
         }
-        (top - word.addr(), top - end.addr())
+        (top - word.addr(), top - base)
     }
 }
 

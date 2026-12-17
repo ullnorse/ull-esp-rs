@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(any(feature = "esp32", feature = "esp32s3"), feature(asm_experimental_arch))]
 
 #[cfg(feature = "esp32")]
 pub mod camera;

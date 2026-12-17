@@ -186,6 +186,15 @@ impl Board {
     /// 4 MiB probe cleanly and `esp-hal` arms its `TIMG1` WDT-3.15 cache
     /// livelock workaround.
     pub fn from_parts_with_psram(parts: BoardParts, psram_vaddr_mode: PsramVaddrMode) -> Self {
+        if psram_vaddr_mode != PsramVaddrMode::Normal {
+            let rev = esp_hal::efuse::chip_revision();
+            assert!(
+                rev >= esp_hal::efuse::ChipRevision::from_combined(300),
+                "dual-core coherent PSRAM ({psram_vaddr_mode:?}) requires ESP32 ECO3 (rev >= 3.0) to avoid Errata 3.2/3.9; found v{}.{}",
+                rev.major,
+                rev.minor,
+            );
+        }
         esp_alloc::psram_allocator!(
             parts.psram,
             esp_hal::psram,
