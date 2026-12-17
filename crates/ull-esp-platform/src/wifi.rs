@@ -68,6 +68,10 @@ impl StationNetworkConfig {
     }
 
     /// Caps transmit power in 0.25 dBm steps (`8..=84`, i.e. 2..=21 dBm).
+    ///
+    /// Radio PHY tuning (`HT20` bandwidth and `max_tx_power_qdbm`) is applied
+    /// by [`start_station`] (or [`tune_station`]) after [`configure`] sets the
+    /// station configuration; [`init_station`] alone does not apply it.
     pub fn with_max_tx_power_qdbm(mut self, qdbm: i8) -> Self {
         self.max_tx_power_qdbm = Some(qdbm);
         self
@@ -80,6 +84,13 @@ impl Default for StationNetworkConfig {
     }
 }
 
+/// Creates the Wi-Fi station controller and network stack without starting
+/// or configuring the radio.
+///
+/// `config.max_tx_power_qdbm` and `HT20` bandwidth tuning are **not** applied
+/// here because `esp-radio` requires a station configuration first.
+/// [`start_station`] applies them automatically after [`configure`]; callers
+/// using [`init_station`] + [`configure`] directly can call [`tune_station`].
 pub fn init_station<const SOCKETS: usize>(
     wifi: WIFI<'static>,
     seed: u64,
@@ -122,7 +133,7 @@ pub fn start_station<const SOCKETS: usize>(
     let max_tx_power_qdbm = net_config.max_tx_power_qdbm;
     let mut parts = init_station(wifi, random_seed(), resources, net_config)?;
     configure(&mut parts.controller, config)?;
-    tune_radio(&mut parts.controller, false, max_tx_power_qdbm)?;
+    tune_station(&mut parts.controller, max_tx_power_qdbm)?;
     spawner.spawn(connection_task(parts.controller).map_err(|_| EspError::TaskSpawn("wifi"))?);
     spawner.spawn(runner_task(parts.runner).map_err(|_| EspError::TaskSpawn("net"))?);
     Ok(parts.stack)
@@ -234,6 +245,15 @@ fn start_access_point_stack<const SOCKETS: usize>(
     spawner.spawn(runner_task(runner).map_err(|_| EspError::TaskSpawn("net"))?);
     spawner.spawn(dhcp_task(stack, network).map_err(|_| EspError::TaskSpawn("dhcp"))?);
     Ok(stack)
+}
+
+/// Locks station 2.4 GHz bandwidth to 20 MHz (`HT20`) and applies an optional
+/// transmit power cap in 0.25 dBm steps (`8..=84`). Call after [`configure`].
+pub fn tune_station(
+    controller: &mut WifiController<'static>,
+    max_tx_power_qdbm: Option<i8>,
+) -> Result<(), EspError> {
+    tune_radio(controller, false, max_tx_power_qdbm)
 }
 
 /// Locks 2.4 GHz to 20 MHz (`HT20`) and applies an optional transmit power cap.
@@ -395,8 +415,17 @@ mod sys {
     /// `10` on C3/C6).
     #[cfg(any(feature = "esp32", feature = "esp32s3"))]
     const MAX_STA_LIST: usize = 15;
-    #[cfg(not(any(feature = "esp32", feature = "esp32s3")))]
+    #[cfg(any(feature = "esp32c3", feature = "esp32c6"))]
     const MAX_STA_LIST: usize = 10;
+    #[cfg(not(any(
+        feature = "esp32",
+        feature = "esp32s3",
+        feature = "esp32c3",
+        feature = "esp32c6"
+    )))]
+    compile_error!(
+        "MAX_STA_LIST must match ESP_WIFI_MAX_CONN_NUM for the selected ESP chip feature"
+    );
 
     #[repr(C, align(4))]
     #[derive(Copy, Clone)]
