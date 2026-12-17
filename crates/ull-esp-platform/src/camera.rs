@@ -58,7 +58,7 @@ use core::cell::{RefCell, UnsafeCell};
 use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::{Ordering, fence};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering, fence};
 use core::task::Poll;
 
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
@@ -75,7 +75,7 @@ use esp_hal::ledc::{HighSpeed, Ledc};
 use esp_hal::peripherals::{DMA_I2S0, DPORT, I2S0, Interrupt, LEDC};
 use esp_hal::time::Rate;
 use esp_hal::xtensa_lx::timer::get_cycle_count;
-use ull_esp_core::camera::{Framer, Slots};
+use ull_esp_core::camera::{Framer, Slots, Step};
 
 /// Bytes per DMA descriptor: the largest word-aligned size the 12-bit
 /// `size` field holds (TRM §2.3.2).
@@ -85,8 +85,19 @@ pub const CHUNK: usize = 4092;
 pub const RING: usize = 8;
 /// Frame buffers.
 pub const FRAMES: usize = 3;
+/// Minimum newly captured JPEG bytes before waking cut-through stream readers
+/// (except on frame completion or abort).
+pub const STREAM_CHUNK_MIN: usize = 4096;
 /// Readers that can wait for a frame at once; more are woken in turns.
-const WAITERS: usize = 4;
+const WAITERS: usize = 8;
+/// Internal-SRAM staging buffer used by the interrupt handler to burst-copy
+/// unpacked JPEG bytes into coherent PSRAM (16 full 32-byte cache lines).
+const STAGE_BYTES: usize = 512;
+
+const STATE_IDLE: u8 = 0;
+const STATE_STREAMING: u8 = 1;
+const STATE_COMPLETE: u8 = 2;
+const STATE_ABORTED: u8 = 3;
 
 /// The camera byte in a 32-bit DMA word, at bits 23:16 with
 /// `I2S_RX_FIFO_MOD` = 3 (32-bit single channel, one sample per word, TRM
@@ -150,6 +161,40 @@ struct Buffer {
     len: usize,
 }
 
+#[derive(Clone, Copy)]
+struct FillSlot {
+    slot: usize,
+    buffer: Buffer,
+}
+
+/// Lock-free progress counters for each PSRAM slot so Core 0 cut-through
+/// readers can read `[0..len]` with `Acquire` while Core 1's DMA interrupt
+/// burst-copies subsequent bytes to `[write_pos..]` and stores `len`/`state`
+/// with `Release`.
+struct SlotAtomics {
+    len: AtomicUsize,
+    wake_at: AtomicUsize,
+    state: AtomicU8,
+}
+
+impl SlotAtomics {
+    const fn new() -> Self {
+        Self {
+            len: AtomicUsize::new(0),
+            wake_at: AtomicUsize::new(usize::MAX),
+            state: AtomicU8::new(STATE_IDLE),
+        }
+    }
+
+    fn reset(&self) {
+        self.wake_at.store(usize::MAX, Ordering::Relaxed);
+        self.len.store(0, Ordering::Release);
+        self.state.store(STATE_IDLE, Ordering::Release);
+    }
+}
+
+static SLOT_ATOMICS: [SlotAtomics; FRAMES] = [const { SlotAtomics::new() }; FRAMES];
+
 /// Capture counters since [`Camera::new`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Stats {
@@ -181,8 +226,15 @@ struct Isr {
     /// Descriptor the handler drains next.
     next: usize,
     framer: Framer,
-    /// Buffer being filled, copied from `Shared` at every switch.
-    fill: Buffer,
+    /// Unpinned buffer owned for writing, copied from `Shared` at every switch.
+    fill: Option<FillSlot>,
+    /// Current write offset inside `fill`.
+    write_pos: usize,
+    /// Offset at which stream waiters were last woken for this frame.
+    last_wake_pos: usize,
+    /// Whether the active frame has reached [`STREAM_CHUNK_MIN`] and been
+    /// exposed to cut-through readers.
+    stream_published: bool,
     /// When the handler saw the SOI of the frame being filled.
     started: Instant,
     overruns: u32,
@@ -212,17 +264,17 @@ impl<T> IsrOwned<T> {
     }
 }
 
-// SAFETY: the raw pointer in `fill` names a buffer `Slots` gives the
-// handler alone; the value never leaves the static.
+// SAFETY: the raw pointer in `fill` names an unpinned buffer `Slots` gives the
+// handler for writing `[write_pos..]`; the value never leaves the static.
 unsafe impl Send for Isr {}
 
 static ISR: IsrOwned<Isr> = IsrOwned(UnsafeCell::new(Isr {
     next: 0,
     framer: Framer::new(),
-    fill: Buffer {
-        ptr: core::ptr::null_mut(),
-        len: 0,
-    },
+    fill: None,
+    write_pos: 0,
+    last_wake_pos: 0,
+    stream_published: false,
     started: Instant::MIN,
     overruns: 0,
     chunks: 0,
@@ -235,6 +287,7 @@ struct Shared {
     slots: Slots<FRAMES>,
     buffers: [Buffer; FRAMES],
     waiters: MultiWakerRegistration<WAITERS>,
+    stream_waiters: MultiWakerRegistration<WAITERS>,
 }
 
 // SAFETY: as `Isr`: the pointers are handed out only as `Slots` allows.
@@ -248,6 +301,7 @@ static SHARED: CriticalSectionMutex<RefCell<Shared>> =
             len: 0,
         }; FRAMES],
         waiters: MultiWakerRegistration::new(),
+        stream_waiters: MultiWakerRegistration::new(),
     }));
 
 /// The camera's parallel bus. VSYNC must be high while a frame is sent;
@@ -267,7 +321,8 @@ pub struct Pins<D, P, H, V> {
 }
 
 /// I2S0 camera capture. Owns I2S0 and its DMA; frames come out through
-/// [`Camera::frame`]. Dropping it stops the capture.
+/// [`Camera::frame`] or [`Camera::stream_frame`]. Dropping it stops the
+/// capture.
 ///
 /// Not `Send`: its critical sections must mask the handler, which is bound
 /// to the core that called [`Camera::new`].
@@ -302,6 +357,170 @@ impl core::ops::Deref for Frame<'_> {
 }
 
 impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        SHARED.lock(|shared| shared.borrow_mut().slots.release(self.slot));
+    }
+}
+
+/// Next piece of an in-progress or completed [`StreamFrame`].
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum StreamData<'a> {
+    /// More bytes are still coming after this slice.
+    Part(&'a [u8]),
+    /// Final bytes of a complete valid JPEG (ending at `FF D9`).
+    Complete(&'a [u8]),
+    /// Capture aborted this frame (truncated, overflowed, overrun, or stopped).
+    Aborted,
+}
+
+/// A refcounted cut-through JPEG frame reader that streams coherent PSRAM
+/// chunks while `I2S0` DMA capture is still in progress.
+///
+/// Its PSRAM slot stays pinned until this handle is dropped, so the interrupt
+/// handler never overwrites or reuses the slot across completion or abort.
+pub struct StreamFrame<'a> {
+    ptr: *const u8,
+    cap: usize,
+    slot: usize,
+    cursor: usize,
+    finished_len: Option<usize>,
+    /// Capture sequence number; matches [`Frame::sequence`].
+    pub sequence: u32,
+    /// When the interrupt handler found the frame's SOI marker; identical to
+    /// [`Frame::started`].
+    pub started: Instant,
+    _lifetime: PhantomData<&'a [u8]>,
+}
+
+// SAFETY: `ptr` points into a `'a` frame buffer pinned in `SHARED` until
+// `Drop`; readers only ever inspect `[0..avail]` synchronized via `Acquire` on
+// `SLOT_ATOMICS`, while the ISR only ever writes disjoint higher offsets
+// `[write_pos..]` (`write_pos >= avail`), and `Drop` releases the pin under
+// `CriticalSectionMutex`.
+unsafe impl Send for StreamFrame<'_> {}
+// SAFETY: `&StreamFrame` methods (`complete_bytes`) only perform `Acquire`
+// atomic loads and return immutable slices bounded by `&self` over already
+// finalized bytes.
+unsafe impl Sync for StreamFrame<'_> {}
+
+impl StreamFrame<'_> {
+    fn load_progress(&self) -> (u8, usize) {
+        if let Some(len) = self.finished_len {
+            return (STATE_COMPLETE, len.min(self.cap));
+        }
+        let atomics = &SLOT_ATOMICS[self.slot];
+        let mut state = atomics.state.load(Ordering::Acquire);
+        let mut avail = atomics.len.load(Ordering::Acquire);
+        if state == STATE_STREAMING {
+            let state2 = atomics.state.load(Ordering::Acquire);
+            if state2 != STATE_STREAMING {
+                state = state2;
+                avail = atomics.len.load(Ordering::Acquire);
+            }
+        }
+        (state, avail.min(self.cap))
+    }
+
+    /// If the entire JPEG finished before any chunk was consumed, returns the
+    /// complete JPEG slice so callers can send an unfragmented frame directly.
+    #[must_use]
+    pub fn complete_bytes(&self) -> Option<&[u8]> {
+        if self.cursor != 0 {
+            return None;
+        }
+        let (state, avail) = self.load_progress();
+        if state == STATE_COMPLETE {
+            // SAFETY: `slot` is pinned until `self` drops, and `STATE_COMPLETE`
+            // loaded with `Acquire` guarantees `[0..avail]` is finalized and
+            // immutable while pinned.
+            Some(unsafe { core::slice::from_raw_parts(self.ptr, avail) })
+        } else {
+            None
+        }
+    }
+
+    /// Waits until at least [`STREAM_CHUNK_MIN`] (capped at `max_len`) unread
+    /// bytes are ready, or the frame completes or aborts, and advances the read
+    /// cursor over the returned slice.
+    pub async fn next_chunk(&mut self, max_len: usize) -> StreamData<'_> {
+        enum ReadyStep {
+            Part(usize, usize),
+            Complete(usize, usize),
+            Aborted,
+        }
+
+        let max_len = max_len.max(1);
+        let min_chunk = STREAM_CHUNK_MIN.min(max_len);
+        let step = poll_fn(|cx| {
+            let check_ready = |cursor: usize| -> Option<ReadyStep> {
+                let (state, avail) = self.load_progress();
+                match state {
+                    STATE_ABORTED => Some(ReadyStep::Aborted),
+                    STATE_COMPLETE => {
+                        let rem = avail.saturating_sub(cursor);
+                        if rem <= max_len {
+                            Some(ReadyStep::Complete(cursor, avail))
+                        } else {
+                            Some(ReadyStep::Part(cursor, cursor + max_len))
+                        }
+                    }
+                    _ => {
+                        let rem = avail.saturating_sub(cursor);
+                        if rem >= min_chunk {
+                            let take = rem.min(max_len);
+                            Some(ReadyStep::Part(cursor, cursor + take))
+                        } else {
+                            None
+                        }
+                    }
+                }
+            };
+
+            if let Some(ready) = check_ready(self.cursor) {
+                return Poll::Ready(ready);
+            }
+
+            let cursor = self.cursor;
+            let atomics = &SLOT_ATOMICS[self.slot];
+            SHARED.lock(|shared| {
+                shared.borrow_mut().stream_waiters.register(cx.waker());
+                atomics
+                    .wake_at
+                    .store(cursor.saturating_add(min_chunk), Ordering::Release);
+                if let Some(ready) = check_ready(cursor) {
+                    atomics.wake_at.store(usize::MAX, Ordering::Relaxed);
+                    Poll::Ready(ready)
+                } else {
+                    Poll::Pending
+                }
+            })
+        })
+        .await;
+
+        match step {
+            ReadyStep::Aborted => StreamData::Aborted,
+            ReadyStep::Part(start, end) => {
+                self.cursor = end;
+                // SAFETY: `slot` is pinned until `self` drops; `end <= avail <= cap`
+                // was synchronized via `Acquire` on `SLOT_ATOMICS`, and the ISR
+                // only writes disjoint offsets `>= avail`.
+                let slice =
+                    unsafe { core::slice::from_raw_parts(self.ptr.add(start), end - start) };
+                StreamData::Part(slice)
+            }
+            ReadyStep::Complete(start, end) => {
+                self.cursor = end;
+                // SAFETY: as above, and `STATE_COMPLETE` means the ISR has
+                // finished writing this slot completely.
+                let slice =
+                    unsafe { core::slice::from_raw_parts(self.ptr.add(start), end - start) };
+                StreamData::Complete(slice)
+            }
+        }
+    }
+}
+
+impl Drop for StreamFrame<'_> {
     fn drop(&mut self) {
         SHARED.lock(|shared| shared.borrow_mut().slots.release(self.slot));
     }
@@ -426,7 +645,17 @@ impl Camera {
             ptr: f.as_mut_ptr(),
             len: f.len(),
         });
+        for slot in &SLOT_ATOMICS {
+            slot.reset();
+        }
         SHARED.lock(|shared| {
+            // SAFETY: `I2S0` handler is not bound yet.
+            let isr = unsafe { ISR.get() };
+            isr.fill = None;
+            isr.write_pos = 0;
+            isr.last_wake_pos = 0;
+            isr.stream_published = false;
+            isr.framer.reset();
             let mut shared = shared.borrow_mut();
             shared.buffers = buffers;
             shared.slots = Slots::new();
@@ -450,19 +679,32 @@ impl Camera {
         SHARED.lock(|shared| {
             // SAFETY: `lock` holds a critical section on the handler's core.
             let isr = unsafe { ISR.get() };
-            let shared = shared.borrow();
-            isr.fill = shared.buffers[shared.slots.filling()];
+            let mut shared = shared.borrow_mut();
+            abort_in_flight_locked(isr, &mut shared);
+            let slot = shared.slots.try_filling().or_else(|| shared.slots.abort());
+            isr.fill = slot.map(|s| FillSlot {
+                slot: s,
+                buffer: shared.buffers[s],
+            });
             restart(isr);
         });
     }
 
-    /// Stops capturing. A frame in flight is lost.
+    /// Stops capturing. Any in-flight cut-through stream frame is marked
+    /// [`StreamData::Aborted`] and woken immediately.
     pub fn stop(&self) {
-        stop();
+        SHARED.lock(|shared| {
+            stop();
+            // SAFETY: `lock` holds a critical section on the handler's core.
+            let isr = unsafe { ISR.get() };
+            let mut shared = shared.borrow_mut();
+            abort_in_flight_locked(isr, &mut shared);
+            isr.framer.reset();
+        });
     }
 
-    /// Waits for the newest frame unless it is the one numbered `seen` (the
-    /// last one this reader got, `None` for any) and holds it.
+    /// Waits for the newest finished frame newer than `seen` (`None` for any)
+    /// and holds it.
     pub async fn frame(&self, seen: Option<u32>) -> Frame<'_> {
         poll_fn(|cx| {
             SHARED.lock(|shared| {
@@ -474,12 +716,40 @@ impl Camera {
                 let buffer = shared.buffers[finished.slot];
                 // SAFETY: `Slots` gives this slot to readers only, until the
                 // `Frame` releases it; the handler fills another one.
-                let data = unsafe { core::slice::from_raw_parts(buffer.ptr, finished.len) };
+                let data =
+                    unsafe { core::slice::from_raw_parts(buffer.ptr.cast_const(), finished.len) };
                 Poll::Ready(Frame {
                     data,
                     slot: finished.slot,
                     sequence: finished.sequence,
                     started: Instant::from_micros(finished.started),
+                })
+            })
+        })
+        .await
+    }
+
+    /// Waits until an in-progress frame newer than `seen` reaches
+    /// [`STREAM_CHUNK_MIN`] bytes (or a newer frame has already completed) and
+    /// returns a pinned cut-through [`StreamFrame`].
+    pub async fn stream_frame(&self, seen: Option<u32>) -> StreamFrame<'_> {
+        poll_fn(|cx| {
+            SHARED.lock(|shared| {
+                let mut shared = shared.borrow_mut();
+                let Some(streaming) = shared.slots.take_stream(seen) else {
+                    shared.stream_waiters.register(cx.waker());
+                    return Poll::Pending;
+                };
+                let buffer = shared.buffers[streaming.slot];
+                Poll::Ready(StreamFrame {
+                    ptr: buffer.ptr.cast_const(),
+                    cap: buffer.len,
+                    slot: streaming.slot,
+                    cursor: 0,
+                    finished_len: streaming.finished_len,
+                    sequence: streaming.sequence,
+                    started: Instant::from_micros(streaming.started),
+                    _lifetime: PhantomData,
                 })
             })
         })
@@ -495,7 +765,7 @@ impl Camera {
             let shared = shared.borrow();
             let slots = &shared.slots;
             Stats {
-                frames: slots.latest().map_or(0, |f| f.sequence),
+                frames: slots.published(),
                 replaced: slots.replaced,
                 dropped: slots.dropped,
                 overflows: isr.framer.overflows,
@@ -512,7 +782,7 @@ impl Camera {
 
 impl Drop for Camera {
     fn drop(&mut self) {
-        stop();
+        self.stop();
         esp_hal::interrupt::disable(esp_hal::system::Cpu::current(), Interrupt::I2S0);
     }
 }
@@ -642,6 +912,7 @@ extern "C" fn i2s0_handler() {
     // SAFETY: this is the handler.
     let isr = unsafe { ISR.get() };
     let ring = RING_MEM.0.get();
+    let mut stage = [0u8; STAGE_BYTES];
     loop {
         // SAFETY: `next < RING`; the DMA has finished with a descriptor
         // whose owner bit is clear and leaves it alone until it is set.
@@ -658,16 +929,83 @@ extern "C" fn i2s0_handler() {
             core::slice::from_raw_parts(addr_of!((*ring).buffers[isr.next]).cast::<u32>(), words)
         };
         let mut bytes = chunk.iter().map(|&word| sample(word));
-        // SAFETY: `Slots` gives `fill` to the handler alone.
-        let mut out = unsafe { core::slice::from_raw_parts_mut(isr.fill.ptr, isr.fill.len) };
         loop {
-            let done = isr.framer.feed(&mut bytes, out);
-            if isr.framer.take_started() {
-                isr.started = Instant::now();
+            let cap = isr.fill.map_or(0, |f| f.buffer.len);
+            match isr.framer.step(&mut bytes, &mut stage, cap) {
+                Step::Idle => break,
+                Step::Start => {
+                    let _ = isr.framer.take_started();
+                    isr.started = Instant::now();
+                    isr.write_pos = 0;
+                    isr.last_wake_pos = 0;
+                    isr.stream_published = false;
+                    if isr.fill.is_none() {
+                        isr.fill = acquire_fill();
+                    }
+                    if let Some(fill) = isr.fill {
+                        let atomics = &SLOT_ATOMICS[fill.slot];
+                        atomics.wake_at.store(usize::MAX, Ordering::Relaxed);
+                        atomics.len.store(0, Ordering::Release);
+                        atomics.state.store(STATE_STREAMING, Ordering::Release);
+                    }
+                }
+                Step::Chunk(n) => {
+                    if let Some(fill) = isr.fill {
+                        // SAFETY: `fill.slot` is owned exclusively for writing at
+                        // `[write_pos..buffer.len]`; concurrent stream readers only
+                        // ever read `[0..avail]` where `avail <= write_pos`.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                stage.as_ptr(),
+                                fill.buffer.ptr.add(isr.write_pos),
+                                n,
+                            );
+                        }
+                        isr.write_pos += n;
+                        let atomics = &SLOT_ATOMICS[fill.slot];
+                        atomics.len.store(isr.write_pos, Ordering::Release);
+                        if !isr.stream_published && isr.write_pos >= STREAM_CHUNK_MIN {
+                            isr.stream_published = true;
+                            isr.last_wake_pos = isr.write_pos;
+                            publish_stream(isr.started);
+                        } else if isr.stream_published
+                            && (isr.write_pos.saturating_sub(isr.last_wake_pos) >= STREAM_CHUNK_MIN
+                                || isr.write_pos >= atomics.wake_at.load(Ordering::Acquire))
+                        {
+                            isr.last_wake_pos = isr.write_pos;
+                            wake_stream(fill.slot);
+                        }
+                    }
+                }
+                Step::Complete(n) => {
+                    if let Some(fill) = isr.fill {
+                        // SAFETY: as in `Step::Chunk`.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                stage.as_ptr(),
+                                fill.buffer.ptr.add(isr.write_pos),
+                                n,
+                            );
+                        }
+                        isr.write_pos += n;
+                        let atomics = &SLOT_ATOMICS[fill.slot];
+                        atomics.len.store(isr.write_pos, Ordering::Release);
+                        atomics.state.store(STATE_COMPLETE, Ordering::Release);
+                        isr.fill = publish_complete(isr.write_pos, isr.started);
+                    }
+                    isr.write_pos = 0;
+                    isr.last_wake_pos = 0;
+                    isr.stream_published = false;
+                }
+                Step::Abort => {
+                    if let Some(fill) = isr.fill {
+                        isr.fill = abort_active(fill.slot, isr.write_pos);
+                    }
+                    isr.write_pos = 0;
+                    isr.last_wake_pos = 0;
+                    isr.stream_published = false;
+                }
             }
-            let Some(len) = done else { break };
-            isr.fill = publish(len, isr.started);
-            out = unsafe { core::slice::from_raw_parts_mut(isr.fill.ptr, isr.fill.len) };
         }
         fence(Ordering::Release);
         unsafe { descriptor.write_volatile(OWNER_DMA | CHUNK as u32) };
@@ -676,6 +1014,14 @@ extern "C" fn i2s0_handler() {
     }
     if status.in_dscr_empty().bit_is_set() || status.in_dscr_err().bit_is_set() {
         isr.overruns += 1;
+        if (isr.framer.in_frame() || isr.stream_published)
+            && let Some(fill) = isr.fill
+        {
+            isr.fill = abort_active(fill.slot, isr.write_pos);
+        }
+        isr.write_pos = 0;
+        isr.last_wake_pos = 0;
+        isr.stream_published = false;
         restart(isr);
     }
     let cycles = get_cycle_count().wrapping_sub(start);
@@ -683,13 +1029,79 @@ extern "C" fn i2s0_handler() {
     isr.max_cycles = isr.max_cycles.max(cycles);
 }
 
-/// Hands a finished frame of `len` bytes to readers and returns the buffer
-/// to fill next.
-fn publish(len: usize, started: Instant) -> Buffer {
+fn acquire_fill() -> Option<FillSlot> {
     SHARED.lock(|shared| {
         let mut shared = shared.borrow_mut();
-        let next = shared.slots.finish(len, started.as_micros());
-        shared.waiters.wake();
-        shared.buffers[next]
+        shared.slots.ensure_filling().map(|slot| FillSlot {
+            slot,
+            buffer: shared.buffers[slot],
+        })
     })
+}
+
+fn publish_stream(started: Instant) {
+    SHARED.lock(|shared| {
+        let mut shared = shared.borrow_mut();
+        if shared.slots.publish_stream(started.as_micros()).is_some() {
+            shared.stream_waiters.wake();
+        }
+    });
+}
+
+fn wake_stream(slot: usize) {
+    SHARED.lock(|shared| {
+        SLOT_ATOMICS[slot]
+            .wake_at
+            .store(usize::MAX, Ordering::Relaxed);
+        shared.borrow_mut().stream_waiters.wake();
+    });
+}
+
+/// Hands a finished frame of `len` bytes to readers and returns the buffer
+/// to fill next (`None` if every buffer is currently pinned by readers).
+fn publish_complete(len: usize, started: Instant) -> Option<FillSlot> {
+    SHARED.lock(|shared| {
+        let mut shared = shared.borrow_mut();
+        let next = shared.slots.finish_frame(len, started.as_micros());
+        shared.waiters.wake();
+        shared.stream_waiters.wake();
+        next.map(|slot| FillSlot {
+            slot,
+            buffer: shared.buffers[slot],
+        })
+    })
+}
+
+fn abort_active(slot: usize, write_pos: usize) -> Option<FillSlot> {
+    let atomics = &SLOT_ATOMICS[slot];
+    atomics.len.store(write_pos, Ordering::Release);
+    atomics.state.store(STATE_ABORTED, Ordering::Release);
+    SHARED.lock(|shared| {
+        let mut shared = shared.borrow_mut();
+        let next = shared.slots.abort();
+        shared.stream_waiters.wake();
+        next.map(|s| FillSlot {
+            slot: s,
+            buffer: shared.buffers[s],
+        })
+    })
+}
+
+fn abort_in_flight_locked(isr: &mut Isr, shared: &mut Shared) {
+    if (isr.framer.in_frame() || isr.stream_published)
+        && let Some(fill) = isr.fill
+    {
+        let atomics = &SLOT_ATOMICS[fill.slot];
+        atomics.len.store(isr.write_pos, Ordering::Release);
+        atomics.state.store(STATE_ABORTED, Ordering::Release);
+        let next = shared.slots.abort();
+        shared.stream_waiters.wake();
+        isr.fill = next.map(|s| FillSlot {
+            slot: s,
+            buffer: shared.buffers[s],
+        });
+    }
+    isr.write_pos = 0;
+    isr.last_wake_pos = 0;
+    isr.stream_published = false;
 }
