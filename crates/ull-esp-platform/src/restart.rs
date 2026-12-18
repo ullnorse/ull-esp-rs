@@ -19,7 +19,8 @@ use ull_esp_core::restart::{self as core_restart, ChipReset, DetailWriter, NOTE_
 pub use ull_esp_core::restart::{Cause, NoteKind, Restart};
 
 /// Survives software and watchdog resets; zeroed on power-on.
-#[esp_hal::ram(unstable(rtc_fast, persistent))]
+#[cfg_attr(feature = "esp32", esp_hal::ram(unstable(rtc_slow, persistent)))]
+#[cfg_attr(not(feature = "esp32"), esp_hal::ram(unstable(rtc_fast, persistent)))]
 static NOTE: [AtomicU32; NOTE_WORDS] = [const { AtomicU32::new(0) }; NOTE_WORDS];
 
 static LAST: Mutex<CriticalSectionRawMutex, RefCell<Option<Restart>>> =
@@ -89,16 +90,17 @@ fn record_note(kind: NoteKind, detail: &str) {
     write_note(&words);
 }
 
-/// The panic handler: kill actuators immediately, guard dual-core re-entrancy,
-/// persist the RTC-fast note before logging, drain UART briefly, and reset.
+/// The panic handler: guard dual-core and hook re-entrancy, kill actuators
+/// immediately, persist the RTC note before logging, drain UART briefly, and
+/// reset.
 #[panic_handler]
 fn on_panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    run_emergency_shutdown();
-
     if PANICKING.swap(true, Ordering::AcqRel) {
         esp_hal::rom::ets_delay_us(SECOND_PANIC_RESET_DELAY_US);
         esp_hal::system::software_reset();
     }
+
+    run_emergency_shutdown();
 
     let mut detail = DetailWriter::new();
     if let Some(location) = info.location() {

@@ -751,6 +751,7 @@ impl Driver {
         }
 
         if wanted.size != self.applied.size {
+            PULSE.beat_within(PULSE_BUDGET);
             capture.stop();
             let outcome = with_timeout(SENSOR_WAIT, self.sensor.set_frame_size(wanted.size)).await;
             capture.start();
@@ -786,6 +787,7 @@ impl Driver {
         let user_quality_changed = wanted.quality != self.applied_target;
         if effective != self.applied.quality {
             let prev_quality = self.applied.quality;
+            PULSE.beat_within(PULSE_BUDGET);
             let outcome = with_timeout(SENSOR_WAIT, self.sensor.set_quality(effective.get())).await;
             match outcome
                 .map_err(Fault::from)
@@ -817,6 +819,7 @@ impl Driver {
         }
 
         if wanted.mirror != self.applied.mirror {
+            PULSE.beat_within(PULSE_BUDGET);
             let outcome = with_timeout(
                 SENSOR_WAIT,
                 set_sensor_mirror(&mut self.sensor, wanted.mirror),
@@ -843,6 +846,7 @@ impl Driver {
 
         if wanted.flip != self.applied.flip {
             let hw_flip = wanted.flip ^ self.invert_flip;
+            PULSE.beat_within(PULSE_BUDGET);
             let outcome =
                 with_timeout(SENSOR_WAIT, set_sensor_flip(&mut self.sensor, hw_flip)).await;
             match outcome

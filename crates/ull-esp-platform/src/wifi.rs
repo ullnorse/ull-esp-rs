@@ -67,6 +67,7 @@ pub enum WifiMode {
 pub struct ApState {
     pub associated_clients: u8,
     pub disconnect_epoch: u32,
+    pub zero_epoch: u32,
 }
 
 /// Copyable handle to a started Wi-Fi network stack and its mode-aware link
@@ -119,21 +120,21 @@ impl WifiLink {
     /// Waits until the radio link has no peer:
     ///
     /// - In [`WifiMode::AccessPoint`], waits until an AP station-disconnect
-    ///   event transitions `associated_clients` to `0` (`disconnect_epoch`
-    ///   changes from its value when this method was called, so it never fires
-    ///   spuriously on startup before any client has connected).
+    ///   event transitions `associated_clients` to `0` (`zero_epoch` changes
+    ///   from its value when this method was called, so it never fires
+    ///   spuriously on startup before any client has connected and never misses
+    ///   coalesced rapid `1 -> 0 -> 1` SoftAP reconnects).
     /// - In [`WifiMode::Station`], waits until `!stack.is_link_up()`.
     pub fn wait_disconnect_to_zero(self) -> impl Future<Output = ()> {
-        let initial_epoch = match self.mode {
-            WifiMode::AccessPoint => ap_state().disconnect_epoch,
+        let initial_zero_epoch = match self.mode {
+            WifiMode::AccessPoint => ap_state().zero_epoch,
             WifiMode::Station => 0,
         };
         async move {
             match self.mode {
                 WifiMode::AccessPoint => {
-                    let disconnected_to_zero = |state: &ApState| {
-                        state.associated_clients == 0 && state.disconnect_epoch != initial_epoch
-                    };
+                    let disconnected_to_zero =
+                        |state: &ApState| state.zero_epoch != initial_zero_epoch;
                     if let Some(mut rx) = AP_STATE.receiver() {
                         rx.get_and(disconnected_to_zero).await;
                     } else {
@@ -422,9 +423,8 @@ pub fn tune_station(
     tune_radio(controller, false, max_tx_power_qdbm)
 }
 
-/// Locks 2.4 GHz to 20 MHz (`HT20`), tunes SoftAP PMF and station inactivity
-/// eviction when `access_point` is `true`, and applies an optional transmit
-/// power cap.
+/// Locks 2.4 GHz to 20 MHz (`HT20`), tunes SoftAP station inactivity eviction
+/// when `access_point` is `true`, and applies an optional transmit power cap.
 fn tune_radio(
     controller: &mut WifiController<'static>,
     access_point: bool,
@@ -436,9 +436,9 @@ fn tune_radio(
         Err(err) => return Err(err.into()),
     }
     if access_point {
-        if let Err(rc) = sys::disable_ap_pmf() {
-            log::warn!("wifi: failed to disable SoftAP PMF (esp_err={rc})");
-        }
+        // ESP-IDF 5.x `wifi_softap_set_config` unconditionally forces
+        // `ap_pmf_capable = 1` for WPA2-PSK, so `set_ap_inactive_time(10)` is
+        // the effective recovery bound.
         if let Err(rc) = sys::set_ap_inactive_time(AP_INACTIVE_TIME_SECS) {
             log::warn!(
                 "wifi: failed to set SoftAP inactive time to {AP_INACTIVE_TIME_SECS}s (esp_err={rc})"
@@ -459,6 +459,7 @@ static AP_STATE: Watch<CriticalSectionRawMutex, ApState, AP_STATE_WATCHERS> =
     Watch::new_with(ApState {
         associated_clients: 0,
         disconnect_epoch: 0,
+        zero_epoch: 0,
     });
 
 fn reset_ap_associated_clients() {
@@ -502,6 +503,9 @@ async fn clients_task(controller: WifiController<'static>) {
                     let state = slot.get_or_insert_with(ApState::default);
                     state.associated_clients = state.associated_clients.saturating_sub(1);
                     state.disconnect_epoch = state.disconnect_epoch.wrapping_add(1);
+                    if state.associated_clients == 0 {
+                        state.zero_epoch = state.zero_epoch.wrapping_add(1);
+                    }
                     AP_ASSOCIATED_CLIENTS.store(state.associated_clients, Ordering::Release);
                 });
                 log::info!("wifi: client {} left: {:?}", client.aid, client.reason);
@@ -665,10 +669,9 @@ mod sys {
     compile_error!("select one of the ESP chip features: esp32, esp32s3, esp32c3, esp32c6");
 
     use wifi_sys::include::{
-        ESP_OK, esp_err_t, esp_wifi_ap_get_sta_list, esp_wifi_get_config, esp_wifi_set_bandwidths,
-        esp_wifi_set_config, esp_wifi_set_inactive_time, wifi_bandwidth_t_WIFI_BW20,
-        wifi_bandwidths_t, wifi_config_t, wifi_interface_t_WIFI_IF_AP,
-        wifi_interface_t_WIFI_IF_STA, wifi_sta_list_t,
+        ESP_OK, esp_err_t, esp_wifi_ap_get_sta_list, esp_wifi_set_bandwidths,
+        esp_wifi_set_inactive_time, wifi_bandwidth_t_WIFI_BW20, wifi_bandwidths_t,
+        wifi_interface_t_WIFI_IF_AP, wifi_interface_t_WIFI_IF_STA, wifi_sta_list_t,
     };
 
     const OK: esp_err_t = ESP_OK as esp_err_t;
@@ -690,21 +693,6 @@ mod sys {
         } else {
             Err(WifiError::Other)
         }
-    }
-
-    pub(super) fn disable_ap_pmf() -> Result<(), esp_err_t> {
-        // SAFETY: `wifi_config_t` is a plain C union of POD arrays/integers/bools.
-        let mut cfg: wifi_config_t = unsafe { core::mem::zeroed() };
-        // SAFETY: `cfg` is writable and sized per `esp-wifi-sys` bindgen layout.
-        let rc = unsafe { esp_wifi_get_config(wifi_interface_t_WIFI_IF_AP, &raw mut cfg) };
-        if rc != OK {
-            return Err(rc);
-        }
-        cfg.ap.pmf_cfg.capable = false;
-        cfg.ap.pmf_cfg.required = false;
-        // SAFETY: `cfg.ap` holds the active SoftAP configuration with PMF cleared.
-        let rc = unsafe { esp_wifi_set_config(wifi_interface_t_WIFI_IF_AP, &raw mut cfg) };
-        if rc == OK { Ok(()) } else { Err(rc) }
     }
 
     pub(super) fn set_ap_inactive_time(secs: u16) -> Result<(), esp_err_t> {

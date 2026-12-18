@@ -419,6 +419,11 @@ impl WsControl {
         self.wake_tx.signal(());
     }
 
+    /// Waits until [`Self::wake_tx`] or a queued control frame signals TX.
+    pub async fn wait_wake(&self) {
+        self.wake_tx.wait().await;
+    }
+
     /// Timestamp when [`WsReader`] most recently received bytes from the peer.
     #[must_use]
     pub fn last_heard(&self) -> Instant {
@@ -684,7 +689,7 @@ impl<'a, const WORKERS: usize> WsWriter<'a, WORKERS> {
     /// Direct reference to the TX wakeup [`Signal`] for `select` / `select4`
     /// multiplexing.
     #[must_use]
-    pub const fn wake_signal(&self) -> &Signal<NoopRawMutex, ()> {
+    pub const fn wake_signal(&self) -> &'a Signal<NoopRawMutex, ()> {
         &self.control.wake_tx
     }
 
