@@ -29,4 +29,4 @@ log.workspace = true
 static_cell.workspace = true
 ull-esp-board-s3-devkitc = { path = "../../boards/esp32s3-devkitc-1" }
 ull-esp-platform = { path = "../../crates/ull-esp-platform" }
-ull-gc9a01 = { version = "0.1", features = ["graphics"] }
+ull-gc9a01 = { path = "../../../ull-drivers-rs/ull-gc9a01", features = ["graphics"] }

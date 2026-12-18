@@ -26,4 +26,4 @@ esp-rtos.workspace = true
 log.workspace = true
 ull-esp-board-s3-devkitc = { path = "../../boards/esp32s3-devkitc-1" }
 ull-esp-platform = { path = "../../crates/ull-esp-platform" }
-ull-max30101 = "0.1"
+ull-max30101 = { path = "../../../ull-drivers-rs/ull-max30101" }

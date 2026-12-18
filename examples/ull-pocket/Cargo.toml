@@ -29,10 +29,10 @@ pocket-logic = { git = "https://github.com/ullnorse/ull-pocket", rev = "26d8b45b
 pocket-ui = { git = "https://github.com/ullnorse/ull-pocket", rev = "26d8b45bc69284c4e065227c8e032f1f2d1c8ac1" }
 portable-atomic.workspace = true
 static_cell.workspace = true
-ull-bmp580 = "0.1"
+ull-bmp580 = { path = "../../../ull-drivers-rs/ull-bmp580" }
 ull-esp-board-pocket = { path = "../../boards/ull-pocket" }
 ull-esp-platform = { path = "../../crates/ull-esp-platform" }
-ull-lis2dw12 = "0.1"
-ull-max17048 = "0.1"
-ull-sht4x = "0.1"
-ull-ssd1681 = { version = "0.1", features = ["graphics"] }
+ull-lis2dw12 = { path = "../../../ull-drivers-rs/ull-lis2dw12" }
+ull-max17048 = { path = "../../../ull-drivers-rs/ull-max17048" }
+ull-sht4x = { path = "../../../ull-drivers-rs/ull-sht4x" }
+ull-ssd1681 = { path = "../../../ull-drivers-rs/ull-ssd1681", features = ["graphics"] }
