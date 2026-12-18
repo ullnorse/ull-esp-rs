@@ -4,6 +4,8 @@
     feature(asm_experimental_arch)
 )]
 
+#[cfg(feature = "ble")]
+pub mod ble;
 #[cfg(feature = "esp32")]
 pub mod camera;
 pub mod config;
@@ -30,9 +32,25 @@ pub mod ws;
 pub use ull_esp_core::{hex, stream};
 
 #[doc(hidden)]
+pub use esp_alloc as __esp_alloc;
+#[doc(hidden)]
 pub use esp_bootloader_esp_idf as __bootloader;
 #[doc(hidden)]
 pub use {embassy_futures as __embassy_futures, embassy_sync as __embassy_sync, log as __log};
+
+/// Initializes the internal-RAM heap with a caller-chosen `.bss` block size
+/// (`$bytes` bytes), plus the reclaimed `dram2_seg` region on classic `esp32`.
+///
+/// This is a macro because Rust `static` heap storage inside
+/// `esp_alloc::heap_allocator!` cannot depend on a function's `const` generic
+/// parameter.
+#[macro_export]
+macro_rules! init_default_heap_sized {
+    ($bytes:expr) => {{
+        $crate::__esp_alloc::heap_allocator!(size: $bytes);
+        $crate::runtime::init_reclaimed_heap();
+    }};
+}
 
 /// Defines the ESP app descriptor from the release identity that
 /// `examples/build_support.rs` (`export_firmware_identity`) exports:

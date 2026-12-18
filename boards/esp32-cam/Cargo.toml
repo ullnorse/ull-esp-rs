@@ -25,6 +25,10 @@ bench = false
 [lints]
 workspace = true
 
+[features]
+ble = ["ull-esp-platform/ble"]
+coex = ["ble", "ull-esp-platform/coex"]
+
 [dependencies]
 allocator-api2 = { version = "0.3", default-features = false, features = ["alloc"] }
 embassy-executor.workspace = true

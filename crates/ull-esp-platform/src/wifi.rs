@@ -151,9 +151,38 @@ impl WifiLink {
     }
 }
 
+/// Wi-Fi driver buffer profile for [`ControllerConfig`].
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub enum WifiMemoryProfile {
+    /// `esp-radio` default buffer counts (`10` static RX, `32` dynamic RX,
+    /// `32` dynamic TX).
+    #[default]
+    Standard,
+    /// Trimmed internal-SRAM buffer profile for Wi-Fi + BLE coexistence
+    /// (`6` static RX, `16` dynamic RX, `16` dynamic TX, `rx_queue_size = 16`).
+    CoexLowRam,
+}
+
+impl WifiMemoryProfile {
+    /// Builds a [`ControllerConfig`] for this memory profile, always preserving
+    /// the SoftAP `tx_queue_size = usize::MAX / 2` deadlock fix.
+    pub(crate) fn controller_config(self) -> ControllerConfig {
+        let base = ControllerConfig::default().with_tx_queue_size(usize::MAX / 2);
+        match self {
+            Self::Standard => base,
+            Self::CoexLowRam => base
+                .with_static_rx_buf_num(6)
+                .with_dynamic_rx_buf_num(16)
+                .with_dynamic_tx_buf_num(16)
+                .with_rx_queue_size(16),
+        }
+    }
+}
+
 pub struct StationNetworkConfig {
     stack: NetConfig,
     max_tx_power_qdbm: Option<i8>,
+    memory_profile: WifiMemoryProfile,
 }
 
 pub struct WifiStackParts {
@@ -185,6 +214,7 @@ impl StationNetworkConfig {
         Self {
             stack,
             max_tx_power_qdbm: None,
+            memory_profile: WifiMemoryProfile::Standard,
         }
     }
 
@@ -205,6 +235,12 @@ impl StationNetworkConfig {
         self.max_tx_power_qdbm = Some(qdbm);
         self
     }
+
+    /// Selects the Wi-Fi driver buffer profile (default [`WifiMemoryProfile::Standard`]).
+    pub const fn with_memory_profile(mut self, memory_profile: WifiMemoryProfile) -> Self {
+        self.memory_profile = memory_profile;
+        self
+    }
 }
 
 impl Default for StationNetworkConfig {
@@ -220,9 +256,9 @@ impl Default for StationNetworkConfig {
 /// by `libnet80211.a`'s non-PP `ic_ebuf_recycle_tx` paths (`ieee80211_pwrsave`
 /// / `pwrsave_flushq`) can never reach `TX_QUEUE_SIZE` and permanently wedge
 /// `rx_token()` / `tx_token()`. ESP-IDF's C driver still enforces
-/// `dynamic_tx_buf_num = 32` directly.
+/// `dynamic_tx_buf_num` directly.
 pub(crate) fn default_controller_config() -> ControllerConfig {
-    ControllerConfig::default().with_tx_queue_size(usize::MAX / 2)
+    WifiMemoryProfile::Standard.controller_config()
 }
 
 /// Creates the Wi-Fi station controller and network stack without starting
@@ -238,7 +274,7 @@ pub fn init_station<const SOCKETS: usize>(
     resources: &'static WifiStackResources<SOCKETS>,
     config: StationNetworkConfig,
 ) -> Result<WifiStackParts, EspError> {
-    let controller = WifiController::new(wifi, default_controller_config())?;
+    let controller = WifiController::new(wifi, config.memory_profile.controller_config())?;
     let (stack, runner) = embassy_net::new(
         WifiDevice::station(),
         config.stack,
@@ -303,6 +339,8 @@ pub struct AccessPointNetwork {
     pub channel: u8,
     /// Optional transmit power cap in 0.25 dBm steps (`8..=84`, i.e. 2..=21 dBm).
     pub max_tx_power_qdbm: Option<i8>,
+    /// Wi-Fi driver buffer profile (default [`WifiMemoryProfile::Standard`]).
+    pub memory_profile: WifiMemoryProfile,
 }
 
 impl AccessPointNetwork {
@@ -312,12 +350,19 @@ impl AccessPointNetwork {
             gateway,
             channel,
             max_tx_power_qdbm: None,
+            memory_profile: WifiMemoryProfile::Standard,
         }
     }
 
     /// Caps transmit power in 0.25 dBm steps (`8..=84`, i.e. 2..=21 dBm).
     pub const fn with_max_tx_power_qdbm(mut self, qdbm: i8) -> Self {
         self.max_tx_power_qdbm = Some(qdbm);
+        self
+    }
+
+    /// Selects the Wi-Fi driver buffer profile (default [`WifiMemoryProfile::Standard`]).
+    pub const fn with_memory_profile(mut self, memory_profile: WifiMemoryProfile) -> Self {
+        self.memory_profile = memory_profile;
         self
     }
 }
@@ -353,8 +398,10 @@ pub fn start_access_point_link<const SOCKETS: usize>(
     resources: &'static WifiStackResources<SOCKETS>,
 ) -> Result<WifiLink, EspError> {
     let config = prepare_access_point_config(access_point_configuration(config)?, network);
-    let controller_config =
-        default_controller_config().with_initial_config(WifiConfiguration::AccessPoint(config));
+    let controller_config = network
+        .memory_profile
+        .controller_config()
+        .with_initial_config(WifiConfiguration::AccessPoint(config));
     let mut controller = WifiController::new(wifi, controller_config)?;
     tune_radio(&mut controller, true, network.max_tx_power_qdbm)?;
     let stack = start_access_point_stack(spawner, network, resources, random_seed())?;

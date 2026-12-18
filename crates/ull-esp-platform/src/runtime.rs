@@ -73,14 +73,50 @@ impl log::Log for Logger {
     fn flush(&self) {}
 }
 
-/// The internal-RAM heap: 64 KiB in `.bss`, plus on the ESP32 the 96 KiB of
-/// `dram2_seg` the second-stage bootloader used and nothing else does
-/// (esp-hal `memory.x`: 98768 bytes from `0x3FFE7E30`). Wi-Fi buffers come
-/// from here.
-pub fn init_default_heap() {
-    esp_alloc::heap_allocator!(size: 64 * 1024);
+pub use crate::init_default_heap_sized;
+
+/// Default `.bss` internal-RAM heap size when `ble` is disabled (64 KiB).
+#[cfg(not(feature = "ble"))]
+pub const DEFAULT_HEAP_BYTES: usize = 64 * 1024;
+/// Default `.bss` internal-RAM heap size when `ble` is enabled (24 KiB),
+/// leaving room for `esp-hal`'s 64 KiB `ESP_HAL_BT_RESERVED_DRAM` reservation.
+#[cfg(feature = "ble")]
+pub const DEFAULT_HEAP_BYTES: usize = 24 * 1024;
+
+/// Adds the classic-ESP32 `reclaimed` (`dram2_seg`, 96 KiB) region to the
+/// internal-RAM heap; no-op on other chips.
+pub fn init_reclaimed_heap() {
     #[cfg(feature = "esp32")]
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 96 * 1024);
+}
+
+/// Initializes the internal-RAM heap from a caller-provided static buffer
+/// (`storage`), plus the reclaimed `dram2_seg` region on classic `esp32`.
+#[allow(unsafe_code)]
+pub fn init_default_heap_with<const BYTES: usize>(
+    storage: &'static mut core::mem::MaybeUninit<[u8; BYTES]>,
+) {
+    // SAFETY: `storage` is `'static` and exclusively borrowed, so adding its
+    // backing `[u8; BYTES]` slice as an `Internal` heap region is sound.
+    unsafe {
+        esp_alloc::HEAP.add_region(esp_alloc::HeapRegion::new(
+            storage.as_mut_ptr().cast::<u8>(),
+            BYTES,
+            esp_alloc::MemoryCapability::Internal.into(),
+        ));
+    }
+    init_reclaimed_heap();
+}
+
+/// The internal-RAM heap: [`DEFAULT_HEAP_BYTES`] in `.bss` (`64 KiB` without
+/// `ble`, `24 KiB` with `ble`), plus on the ESP32 the 96 KiB of `dram2_seg` the
+/// second-stage bootloader used and nothing else does (esp-hal `memory.x`:
+/// 98768 bytes from `0x3FFE7E30`). Wi-Fi buffers come from here.
+///
+/// Call [`init_default_heap_sized!`] (or [`init_default_heap_with`]) to pick a
+/// custom `.bss` heap size.
+pub fn init_default_heap() {
+    init_default_heap_sized!(DEFAULT_HEAP_BYTES);
 }
 
 pub fn start(timg0: TIMG0<'static>) {

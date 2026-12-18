@@ -40,7 +40,7 @@ pub use camera::{
 pub use controller::{CameraHandle, CameraSettings, CaptureLosses, FlashLed, ManagedCameraConfig};
 pub use error::BoardError;
 pub use led::Led;
-pub use ull_esp_platform::wifi::{ApState, WifiLink, WifiMode};
+pub use ull_esp_platform::wifi::{ApState, WifiLink, WifiMemoryProfile, WifiMode};
 pub use wifi::{DEFAULT_WIFI_SOCKETS, Wifi, WifiStation};
 
 /// The microSD pins, unconfigured. esp-hal has no SDMMC host driver; in SPI
@@ -66,6 +66,7 @@ pub struct BoardParts {
     pub gpio4: pins::FlashLedPin,
     pub gpio33: pins::RedLedPin,
     pub sd: SdPins,
+    pub bt: p::BT<'static>,
 }
 
 /// Moves the board's peripherals out of a `Peripherals` value into a
@@ -112,6 +113,7 @@ macro_rules! board_parts {
                 d2: $peripherals.GPIO12,
                 d3: $peripherals.GPIO13,
             },
+            bt: $peripherals.BT,
         }
     };
 }
@@ -156,10 +158,12 @@ pub struct Board {
     /// Red LED on GPIO33, off.
     pub red_led: Led,
     pub sd: SdPins,
+    /// Bluetooth radio peripheral for opt-in `ull_esp_platform::ble::init_ble`.
+    pub bt: p::BT<'static>,
 }
 
 impl Board {
-    /// Initializes esp-hal at max clock, sets up a 64 KiB internal heap plus
+    /// Initializes esp-hal at max clock, sets up the internal heap plus
     /// the PSRAM heap and starts the async runtime.
     pub fn init() -> Self {
         let peripherals = esp_hal::init(Self::default_config());
@@ -218,6 +222,7 @@ impl Board {
             flash_led: Led::flash(parts.gpio4),
             red_led: Led::red(parts.gpio33),
             sd: parts.sd,
+            bt: parts.bt,
         }
     }
 }

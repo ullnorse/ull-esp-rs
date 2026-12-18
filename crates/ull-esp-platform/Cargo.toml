@@ -30,6 +30,9 @@ bench = false
 unsafe_code = "deny"
 
 [features]
+wifi = ["esp-radio/wifi"]
+ble = ["esp-radio/ble", "esp-radio/unstable"]
+coex = ["wifi", "ble", "esp-radio/coex"]
 esp32 = [
     "dep:esp-wifi-sys-esp32",
     "esp-alloc/esp32",
