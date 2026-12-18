@@ -74,6 +74,65 @@ const SENSOR_UNKNOWN: u8 = 0;
 const SENSOR_OV2640: u8 = 1;
 const SENSOR_OV3660: u8 = 2;
 
+/// Sensor ISP image-quality tuning applied at camera startup and re-applied
+/// after any stall-recovery `PWDN` restart.
+///
+/// Out-of-range values are clamped to each sensor's supported range;
+/// `OV3660`-only controls (`ae_level`, `sharpness`, `denoise`) are ignored on
+/// `OV2640` modules. When [`Self::is_neutral`] is `true`, no extra SCCB
+/// transactions are issued.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+pub struct ImageTuning {
+    /// Brightness offset (`-3..=3` on `OV3660`, `-2..=2` on `OV2640`; `0` = neutral).
+    pub brightness: i8,
+    /// Contrast offset (`-3..=3` on `OV3660`, `-2..=2` on `OV2640`; `0` = neutral).
+    pub contrast: i8,
+    /// Color saturation offset (`-4..=4` on `OV3660`, `-2..=2` on `OV2640`; `0` = neutral).
+    pub saturation: i8,
+    /// Auto-exposure target offset (`-5..=5` on `OV3660`; `0` = neutral, ignored on `OV2640`).
+    pub ae_level: i8,
+    /// Manual edge sharpness (`Some(-3..=3)` on `OV3660`, `None` = sensor auto; ignored on `OV2640`).
+    pub sharpness: Option<i8>,
+    /// Manual de-noise level (`Some(0..=8)` on `OV3660`, `None` = sensor auto; ignored on `OV2640`).
+    pub denoise: Option<u8>,
+}
+
+impl ImageTuning {
+    /// Neutral sensor defaults (all offsets `0`, `sharpness` and `denoise` on sensor auto).
+    pub const NEUTRAL: Self = Self {
+        brightness: 0,
+        contrast: 0,
+        saturation: 0,
+        ae_level: 0,
+        sharpness: None,
+        denoise: None,
+    };
+
+    /// Tasteful indoor clarity preset for `OV3660` and `OV2640`: lifts
+    /// washed-out indoor contrast and color slightly, with gentle edge
+    /// crispness and light de-noise on `OV3660` without blowing highlights.
+    pub const INDOOR: Self = Self {
+        brightness: 0,
+        contrast: 1,
+        saturation: 1,
+        ae_level: 0,
+        sharpness: Some(1),
+        denoise: Some(2),
+    };
+
+    /// Returns `true` when all fields match [`Self::NEUTRAL`] (zero extra SCCB
+    /// traffic needed after sensor init).
+    #[must_use]
+    pub const fn is_neutral(self) -> bool {
+        self.brightness == 0
+            && self.contrast == 0
+            && self.saturation == 0
+            && self.ae_level == 0
+            && self.sharpness.is_none()
+            && self.denoise.is_none()
+    }
+}
+
 /// Bring-up parameters for [`start`].
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct ManagedCameraConfig {
@@ -87,6 +146,8 @@ pub struct ManagedCameraConfig {
     /// Automatically inverts vertical `flip` when an `OV3660` is detected so
     /// images match the `OV2640`'s upright orientation on AI-Thinker modules.
     pub correct_ov3660_orientation: bool,
+    /// Sensor ISP tuning applied at startup and after any `PWDN` stall restart.
+    pub image_tuning: ImageTuning,
 }
 
 impl ManagedCameraConfig {
@@ -102,19 +163,29 @@ impl ManagedCameraConfig {
             initial_quality,
             frame_bytes,
             correct_ov3660_orientation,
+            image_tuning: ImageTuning::NEUTRAL,
         }
+    }
+
+    /// Sets sensor ISP [`ImageTuning`] applied at startup and after any
+    /// stall-recovery `PWDN` restart.
+    #[must_use]
+    pub const fn with_image_tuning(mut self, image_tuning: ImageTuning) -> Self {
+        self.image_tuning = image_tuning;
+        self
     }
 }
 
 impl Default for ManagedCameraConfig {
     /// SVGA (`800x600`), quality `12`, [`DEFAULT_FRAME_BYTES`], with `OV3660`
-    /// upright orientation correction enabled.
+    /// upright orientation correction enabled and [`ImageTuning::NEUTRAL`].
     fn default() -> Self {
         Self {
             initial_size: FrameSize::Svga,
             initial_quality: Quality::DEFAULT.get(),
             frame_bytes: DEFAULT_FRAME_BYTES,
             correct_ov3660_orientation: true,
+            image_tuning: ImageTuning::NEUTRAL,
         }
     }
 }
@@ -439,6 +510,15 @@ impl<const READERS: usize> CameraHandle<READERS> {
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<CameraHandle<2>>();
+    assert!(ImageTuning::NEUTRAL.is_neutral());
+    assert!(!ImageTuning::INDOOR.is_neutral());
+    let cfg = ManagedCameraConfig::new(FrameSize::Svga, 12, DEFAULT_FRAME_BYTES, true);
+    assert!(cfg.image_tuning.is_neutral());
+    assert!(
+        !cfg.with_image_tuning(ImageTuning::INDOOR)
+            .image_tuning
+            .is_neutral()
+    );
 };
 
 const fn clamp_quality(raw: u8) -> Quality {
@@ -468,6 +548,7 @@ struct Driver {
     power: Power,
     flash: Led,
     invert_flip: bool,
+    image_tuning: ImageTuning,
     applied: WantedSettings,
     applied_target: Quality,
 }
@@ -518,6 +599,10 @@ pub async fn start<const READERS: usize>(
         handle.core.started.store(false, Ordering::Release);
         return Err(err);
     }
+    if let Err(err) = apply_image_tuning(&mut running.sensor, config.image_tuning).await {
+        handle.core.started.store(false, Ordering::Release);
+        return Err(err);
+    }
 
     let kind = if is_ov3660 {
         SENSOR_OV3660
@@ -554,6 +639,7 @@ pub async fn start<const READERS: usize>(
         power: running.power,
         flash,
         invert_flip,
+        image_tuning: config.image_tuning,
         applied: initial_wanted,
         applied_target: initial_quality,
     };
@@ -751,14 +837,82 @@ impl Driver {
             flip: self.applied.flip ^ self.invert_flip,
         };
         let done = with_timeout(SENSOR_WAIT, self.sensor.reinit(&sensor_cfg)).await;
-        capture.start();
         match done
             .map_err(Fault::from)
             .and_then(|r| r.map_err(Fault::from))
         {
-            Ok(()) => log::info!("camera: sensor restarted"),
-            Err(fault) => log::warn!("camera: restart failed: {fault}"),
+            Ok(()) => {
+                if !self.image_tuning.is_neutral() {
+                    PULSE.beat_within(PULSE_BUDGET);
+                    if let Err(fault) = with_timeout(
+                        SENSOR_WAIT,
+                        apply_image_tuning(&mut self.sensor, self.image_tuning),
+                    )
+                    .await
+                    .map_err(Fault::from)
+                    .and_then(|r| r.map_err(Fault::from))
+                    {
+                        log::warn!("camera: image tuning after restart failed: {fault}");
+                    }
+                }
+                capture.start();
+                log::info!("camera: sensor restarted");
+            }
+            Err(fault) => {
+                capture.start();
+                log::warn!("camera: restart failed: {fault}");
+            }
         }
+    }
+}
+
+async fn apply_image_tuning(sensor: &mut Sensor, tuning: ImageTuning) -> Result<(), BoardError> {
+    if tuning.is_neutral() {
+        return Ok(());
+    }
+    match sensor {
+        Sensor::Ov3660(s) => {
+            if tuning.brightness != 0 {
+                s.set_brightness(tuning.brightness).await?;
+            }
+            if tuning.contrast != 0 {
+                s.set_contrast(tuning.contrast).await?;
+            }
+            if tuning.saturation != 0 {
+                s.set_saturation(tuning.saturation).await?;
+            }
+            if tuning.ae_level != 0 {
+                s.set_ae_level(tuning.ae_level).await?;
+            }
+            if let Some(sharpness) = tuning.sharpness {
+                s.set_sharpness(sharpness).await?;
+            }
+            if let Some(denoise) = tuning.denoise {
+                s.set_denoise(denoise).await?;
+            }
+        }
+        Sensor::Ov2640(s) => {
+            if tuning.brightness != 0 {
+                s.set_brightness(ov2640_level(tuning.brightness)).await?;
+            }
+            if tuning.contrast != 0 {
+                s.set_contrast(ov2640_level(tuning.contrast)).await?;
+            }
+            if tuning.saturation != 0 {
+                s.set_saturation(ov2640_level(tuning.saturation)).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+const fn ov2640_level(level: i8) -> ull_ov2640::Level {
+    match level {
+        ..=-2 => ull_ov2640::Level::Minus2,
+        -1 => ull_ov2640::Level::Minus1,
+        0 => ull_ov2640::Level::Zero,
+        1 => ull_ov2640::Level::Plus1,
+        2.. => ull_ov2640::Level::Plus2,
     }
 }
 

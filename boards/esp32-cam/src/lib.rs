@@ -37,7 +37,9 @@ use ull_esp_platform::watchdog::Watchdog;
 pub use camera::{
     Bus, Camera, CameraParts, Config, FrameSize, Power, SCCB, Sensor, XCLK, psram_buffer,
 };
-pub use controller::{CameraHandle, CameraSettings, CaptureLosses, FlashLed, ManagedCameraConfig};
+pub use controller::{
+    CameraHandle, CameraSettings, CaptureLosses, FlashLed, ImageTuning, ManagedCameraConfig,
+};
 pub use error::BoardError;
 pub use led::Led;
 pub use ull_esp_platform::wifi::{ApState, WifiLink, WifiMemoryProfile, WifiMode};
