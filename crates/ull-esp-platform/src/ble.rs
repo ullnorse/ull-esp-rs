@@ -15,28 +15,37 @@ pub enum CoexPreference {
 
 /// Sets the coexistence preference between Wi-Fi and Bluetooth.
 ///
-/// On `esp32` with the `coex` feature enabled, calls
-/// `esp_wifi_sys_esp32::include::esp_coex_preference_set` and returns `true`
-/// when `ESP_OK` is returned. On other targets or without `coex`, returns `true`
-/// as a safe no-op.
+/// With the `coex` feature enabled, calls `coex_preference_set` in
+/// `esp_wifi_sys_esp32*` across all supported chips (`esp32`, `esp32c3`,
+/// `esp32c6`, `esp32s3`) and returns `true` when `ESP_OK` is returned. Without
+/// `coex`, returns `true` as a safe no-op.
 #[allow(unsafe_code)]
 pub fn set_coex_preference(pref: CoexPreference) -> bool {
-    #[cfg(all(feature = "esp32", feature = "coex"))]
+    #[cfg(feature = "coex")]
     {
-        use esp_wifi_sys_esp32::include::{
-            ESP_OK, esp_coex_prefer_t_ESP_COEX_PREFER_BALANCE, esp_coex_prefer_t_ESP_COEX_PREFER_BT,
-            esp_coex_prefer_t_ESP_COEX_PREFER_WIFI, esp_coex_preference_set, esp_err_t,
+        #[cfg(feature = "esp32")]
+        use esp_wifi_sys_esp32 as wifi_sys;
+        #[cfg(feature = "esp32c3")]
+        use esp_wifi_sys_esp32c3 as wifi_sys;
+        #[cfg(feature = "esp32c6")]
+        use esp_wifi_sys_esp32c6 as wifi_sys;
+        #[cfg(feature = "esp32s3")]
+        use esp_wifi_sys_esp32s3 as wifi_sys;
+
+        use wifi_sys::include::{
+            ESP_OK, coex_prefer_t_COEX_PREFER_BALANCE, coex_prefer_t_COEX_PREFER_BT,
+            coex_prefer_t_COEX_PREFER_WIFI, coex_preference_set, esp_err_t,
         };
 
         let raw = match pref {
-            CoexPreference::PreferWifi => esp_coex_prefer_t_ESP_COEX_PREFER_WIFI,
-            CoexPreference::PreferBt => esp_coex_prefer_t_ESP_COEX_PREFER_BT,
-            CoexPreference::Balance => esp_coex_prefer_t_ESP_COEX_PREFER_BALANCE,
+            CoexPreference::PreferWifi => coex_prefer_t_COEX_PREFER_WIFI,
+            CoexPreference::PreferBt => coex_prefer_t_COEX_PREFER_BT,
+            CoexPreference::Balance => coex_prefer_t_COEX_PREFER_BALANCE,
         };
-        // SAFETY: `esp_coex_preference_set` takes a valid `esp_coex_prefer_t` enum value.
-        unsafe { esp_coex_preference_set(raw) == (ESP_OK as esp_err_t) }
+        // SAFETY: `coex_preference_set` takes a valid `coex_prefer_t` enum value.
+        unsafe { coex_preference_set(raw) == (ESP_OK as esp_err_t) }
     }
-    #[cfg(not(all(feature = "esp32", feature = "coex")))]
+    #[cfg(not(feature = "coex"))]
     {
         let _ = pref;
         true

@@ -99,7 +99,7 @@ fn all_header_lines_valid(headers: &str) -> bool {
         .filter(|line| !line.is_empty())
         .all(|line| {
             line.split_once(':')
-                .is_some_and(|(name, _)| !name.trim().is_empty())
+                .is_some_and(|(name, _)| !name.trim_ascii().is_empty())
         })
 }
 
@@ -229,9 +229,9 @@ fn iter_headers<'a, 'b>(
 ) -> impl Iterator<Item = &'a str> + use<'a, 'b> {
     headers.split("\r\n").filter_map(move |line| {
         let (key, value) = line.split_once(':')?;
-        key.trim()
+        key.trim_ascii()
             .eq_ignore_ascii_case(name)
-            .then_some(value.trim())
+            .then_some(value.trim_ascii())
     })
 }
 

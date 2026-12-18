@@ -657,9 +657,6 @@ pub enum Frame<'a> {
     Close(Packet),
 }
 
-const SMALL_BUF_LEN: usize = 84;
-const SMALL_PAYLOAD_CUTOFF: usize = 28;
-
 const fn max_frame_len(max_payload: usize) -> usize {
     let header = if max_payload <= 125 {
         6
@@ -672,6 +669,18 @@ const fn max_frame_len(max_payload: usize) -> usize {
     if total < 14 { 14 } else { total }
 }
 
+/// Decoded frame span returned by [`Receiver::next_frame_span`] so callers
+/// (such as async socket readers) can drop the `&mut Receiver` borrow across
+/// `.await` points before slicing the payload.
+#[doc(hidden)]
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum FrameSpan {
+    Binary(usize, usize),
+    Text(usize, usize),
+    Ping(Packet),
+    Close(Packet),
+}
+
 /// Compacting streaming server-side WebSocket frame receiver accepting client
 /// payloads up to `MAX_PAYLOAD` bytes.
 ///
@@ -680,8 +689,7 @@ const fn max_frame_len(max_payload: usize) -> usize {
 /// [`next_frame`](Self::next_frame) until it returns `Ok(None)`.
 #[derive(Debug)]
 pub struct Receiver<const MAX_PAYLOAD: usize = CONTROL_MAX_PAYLOAD> {
-    small: [u8; SMALL_BUF_LEN],
-    large: [[u8; MAX_PAYLOAD]; 3],
+    buf: [[u8; MAX_PAYLOAD]; 3],
     pos: usize,
     len: usize,
 }
@@ -695,28 +703,28 @@ impl<const MAX_PAYLOAD: usize> Default for Receiver<MAX_PAYLOAD> {
 impl<const MAX_PAYLOAD: usize> Receiver<MAX_PAYLOAD> {
     #[must_use]
     pub const fn new() -> Self {
+        const {
+            assert!(MAX_PAYLOAD >= 5, "Receiver MAX_PAYLOAD must be at least 5");
+        }
         Self {
-            small: [0u8; SMALL_BUF_LEN],
-            large: [[0u8; MAX_PAYLOAD]; 3],
+            buf: [[0u8; MAX_PAYLOAD]; 3],
             pos: 0,
             len: 0,
         }
     }
 
     fn buf(&self) -> &[u8] {
-        if MAX_PAYLOAD < SMALL_PAYLOAD_CUTOFF {
-            &self.small
-        } else {
-            self.large.as_flattened()
-        }
+        self.buf.as_flattened()
     }
 
     fn buf_mut(&mut self) -> &mut [u8] {
-        if MAX_PAYLOAD < SMALL_PAYLOAD_CUTOFF {
-            &mut self.small
-        } else {
-            self.large.as_flattened_mut()
-        }
+        self.buf.as_flattened_mut()
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn payload(&self, start: usize, end: usize) -> &[u8] {
+        &self.buf()[start..end]
     }
 
     /// Free buffer slice for reading from the TCP socket. Never empty once
@@ -745,10 +753,8 @@ impl<const MAX_PAYLOAD: usize> Receiver<MAX_PAYLOAD> {
         self.len = cap.min(self.len + count);
     }
 
-    /// Decodes the next client frame, returning `Ok(None)` when more socket
-    /// bytes are required. Incoming `Pong` frames are silently consumed per
-    /// RFC 6455 §5.5.3.
-    pub fn next_frame(&mut self) -> Result<Option<Frame<'_>>, Error> {
+    #[doc(hidden)]
+    pub fn next_frame_span(&mut self) -> Result<Option<FrameSpan>, Error> {
         loop {
             let unread = &self.buf()[self.pos..self.len];
             let Some((header, header_len)) = FrameHeader::parse(unread)? else {
@@ -784,12 +790,12 @@ impl<const MAX_PAYLOAD: usize> Receiver<MAX_PAYLOAD> {
 
             let payload = &self.buf()[payload_start..payload_end];
             return match header.opcode {
-                Opcode::Binary => Ok(Some(Frame::Binary(payload))),
+                Opcode::Binary => Ok(Some(FrameSpan::Binary(payload_start, payload_end))),
                 Opcode::Text => {
-                    let text = str::from_utf8(payload).map_err(|_| Error::InvalidUtf8)?;
-                    Ok(Some(Frame::Text(text)))
+                    let _ = str::from_utf8(payload).map_err(|_| Error::InvalidUtf8)?;
+                    Ok(Some(FrameSpan::Text(payload_start, payload_end)))
                 }
-                Opcode::Ping => Ok(Some(Frame::Ping(pong_packet(payload)))),
+                Opcode::Ping => Ok(Some(FrameSpan::Ping(pong_packet(payload)))),
                 Opcode::Close => {
                     // Echo the 2-byte status code only (RFC 6455 §5.5.1).
                     let code = if payload.len() >= 2 {
@@ -797,11 +803,30 @@ impl<const MAX_PAYLOAD: usize> Receiver<MAX_PAYLOAD> {
                     } else {
                         None
                     };
-                    Ok(Some(Frame::Close(close_packet(code))))
+                    Ok(Some(FrameSpan::Close(close_packet(code))))
                 }
                 Opcode::Continue | Opcode::Pong => unreachable!(),
             };
         }
+    }
+
+    /// Decodes the next client frame, returning `Ok(None)` when more socket
+    /// bytes are required. Incoming `Pong` frames are silently consumed per
+    /// RFC 6455 §5.5.3.
+    pub fn next_frame(&mut self) -> Result<Option<Frame<'_>>, Error> {
+        let Some(span) = self.next_frame_span()? else {
+            return Ok(None);
+        };
+        Ok(Some(match span {
+            FrameSpan::Binary(start, end) => Frame::Binary(self.payload(start, end)),
+            FrameSpan::Text(start, end) => {
+                let text =
+                    str::from_utf8(self.payload(start, end)).map_err(|_| Error::InvalidUtf8)?;
+                Frame::Text(text)
+            }
+            FrameSpan::Ping(pkt) => Frame::Ping(pkt),
+            FrameSpan::Close(pkt) => Frame::Close(pkt),
+        }))
     }
 }
 
@@ -1080,7 +1105,11 @@ mod tests {
             );
         }
 
-        // Small custom MAX_PAYLOAD (< 28 exercises `small` buffer path) rejects 17-byte payload.
+        // Small custom MAX_PAYLOAD rejects 17-byte payload.
+        assert!(
+            core::mem::size_of::<Receiver<CONTROL_MAX_PAYLOAD>>()
+                <= 3 * CONTROL_MAX_PAYLOAD + 3 * core::mem::size_of::<usize>()
+        );
         let mut tiny = Receiver::<16>::new();
         feed(&mut tiny, &client_frame(0x82, &[0u8; 16]));
         assert_eq!(

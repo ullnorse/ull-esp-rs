@@ -18,5 +18,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 [lints]
 workspace = true
 
+[features]
+default = ["signature"]
+signature = ["dep:ed25519-dalek"]
+
 [dependencies]
-ed25519-dalek = { workspace = true }
+ed25519-dalek = { workspace = true, optional = true }

@@ -16,6 +16,7 @@ use embassy_time::{Duration, Instant, with_deadline};
 use embassy_time::{TimeoutError, with_timeout};
 use portable_atomic::{AtomicU32, Ordering};
 use ull_esp_core::http::{RequestHead, parse_request_head};
+use ull_esp_core::ws::FrameSpan;
 
 pub use ull_esp_core::ws::{
     CONTROL_MAX_PAYLOAD, Error as ProtocolError, FILLER, Frame as RawWsFrame, HandshakeError, Head,
@@ -466,7 +467,6 @@ pub struct WsReader<'a, const MAX_PAYLOAD: usize = CONTROL_MAX_PAYLOAD> {
     rx: TcpReader<'a>,
     control: &'a WsControl,
     receiver: Receiver<MAX_PAYLOAD>,
-    current: [u8; MAX_PAYLOAD],
     silence_timeout: Duration,
 }
 
@@ -477,7 +477,6 @@ impl<'a, const MAX_PAYLOAD: usize> WsReader<'a, MAX_PAYLOAD> {
             rx,
             control,
             receiver: Receiver::new(),
-            current: [0u8; MAX_PAYLOAD],
             silence_timeout,
         }
     }
@@ -540,28 +539,19 @@ impl<'a, const MAX_PAYLOAD: usize> WsReader<'a, MAX_PAYLOAD> {
     /// completes the close handshake without interleaving mid-frame.
     pub async fn next_message(&mut self) -> Result<Option<WsMessage<'_>>, WsIoError> {
         enum Kind {
-            Binary(usize),
-            Text(usize),
+            Binary(usize, usize),
+            Text(usize, usize),
         }
 
         let kind = loop {
-            if let Some(frame) = self.receiver.next_frame()? {
-                match frame {
-                    RawWsFrame::Binary(payload) => {
-                        let len = payload.len();
-                        self.current[..len].copy_from_slice(payload);
-                        break Kind::Binary(len);
-                    }
-                    RawWsFrame::Text(text) => {
-                        let bytes = text.as_bytes();
-                        let len = bytes.len();
-                        self.current[..len].copy_from_slice(bytes);
-                        break Kind::Text(len);
-                    }
-                    RawWsFrame::Ping(pong) => {
+            if let Some(span) = self.receiver.next_frame_span()? {
+                match span {
+                    FrameSpan::Binary(start, end) => break Kind::Binary(start, end),
+                    FrameSpan::Text(start, end) => break Kind::Text(start, end),
+                    FrameSpan::Ping(pong) => {
                         self.control.queue_pong(pong);
                     }
-                    RawWsFrame::Close(close) => {
+                    FrameSpan::Close(close) => {
                         self.control.queue_close(close);
                         return pending().await;
                     }
@@ -572,10 +562,12 @@ impl<'a, const MAX_PAYLOAD: usize> WsReader<'a, MAX_PAYLOAD> {
         };
 
         match kind {
-            Kind::Binary(len) => Ok(Some(WsMessage::Binary(&self.current[..len]))),
-            Kind::Text(len) => {
-                let text =
-                    str::from_utf8(&self.current[..len]).map_err(|_| ProtocolError::InvalidUtf8)?;
+            Kind::Binary(start, end) => {
+                Ok(Some(WsMessage::Binary(self.receiver.payload(start, end))))
+            }
+            Kind::Text(start, end) => {
+                let text = str::from_utf8(self.receiver.payload(start, end))
+                    .map_err(|_| ProtocolError::InvalidUtf8)?;
                 Ok(Some(WsMessage::Text(text)))
             }
         }

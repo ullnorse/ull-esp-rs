@@ -74,6 +74,7 @@ esp32s3 = [
 embassy-executor.workspace = true
 embassy-futures.workspace = true
 embassy-net = { workspace = true, features = ["raw"] }
+smoltcp = { version = "0.13.0", default-features = false, features = ["socket-tcp-reno"] }
 embassy-sync.workspace = true
 embassy-time.workspace = true
 embedded-io-async.workspace = true

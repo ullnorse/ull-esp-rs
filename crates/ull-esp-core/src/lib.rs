@@ -19,6 +19,7 @@ pub mod otadata;
 pub mod restart;
 pub mod settings;
 pub mod setup;
+#[cfg(feature = "signature")]
 pub mod signature;
 pub mod stream;
 pub mod ws;

@@ -53,7 +53,7 @@ const RECONNECT_BACKOFFS: [Duration; 5] = [
     Duration::from_secs(5),
 ];
 
-const AP_STATE_WATCHERS: usize = 16;
+const AP_STATE_WATCHERS: usize = 8;
 
 /// Operating mode of a started [`WifiLink`].
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -567,10 +567,10 @@ async fn clients_task(controller: WifiController<'static>) {
 
 #[embassy_executor::task]
 async fn dhcp_task(stack: Stack<'static>, network: AccessPointNetwork) {
-    let mut rx_meta = [PacketMetadata::EMPTY; 4];
-    let mut tx_meta = [PacketMetadata::EMPTY; 4];
-    let mut rx = [0u8; 2 * dhcp::PACKET_MAX];
-    let mut tx = [0u8; 2 * dhcp::PACKET_MAX];
+    let mut rx_meta = [PacketMetadata::EMPTY; 2];
+    let mut tx_meta = [PacketMetadata::EMPTY; 2];
+    let mut rx = [0u8; dhcp::PACKET_MAX];
+    let mut tx = [0u8; dhcp::PACKET_MAX];
     let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx, &mut tx_meta, &mut tx);
     if let Err(err) = socket.bind(dhcp::SERVER_PORT) {
         log::error!("dhcp: bind failed: {err:?}");

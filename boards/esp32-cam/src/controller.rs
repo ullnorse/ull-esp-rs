@@ -2,18 +2,18 @@
 //!
 //! One background driver task owns the `OV2640` / `OV3660` SCCB bus, flash LED,
 //! and `PWDN` power switch on the core that called [`start`] (typically Core 1
-//! / `AppCpu`, alongside `I2S0` DMA capture), while `READERS` cancellation-safe
-//! relay tasks bridge [`Frame`] and cut-through [`StreamFrame`] requests to a
-//! `static` [`CameraHandle`] shared with Core 0 network workers.
+//! / `AppCpu`, alongside `I2S0` DMA capture), while [`CameraHandle`] lets Core 0
+//! network workers await [`Frame`] and cut-through [`StreamFrame`] directly
+//! through a `Send + Sync` [`CaptureReader`] without a Core 1 relay task.
 
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, TimeoutError, Timer, with_timeout};
 use esp_hal::system::Cpu;
 use static_cell::StaticCell;
-use ull_esp_platform::camera::Camera as Capture;
+use ull_esp_platform::camera::{Camera as Capture, CaptureReader};
 pub use ull_esp_platform::camera::{CaptureLosses, Frame, StreamFrame};
 use ull_esp_platform::stream::{AdaptiveQuality, Quality};
 use ull_esp_platform::watchdog::Pulse;
@@ -168,87 +168,9 @@ impl Control {
     }
 }
 
-#[derive(Copy, Clone, Eq, PartialEq)]
-enum WantedFrame {
-    Completed(Option<u32>),
-    Stream(Option<u32>),
-}
-
-enum ReadyFrame {
-    Completed(Frame<'static>),
-    Stream(StreamFrame<'static>),
-}
-
-struct ReaderSlot {
-    wanted: Option<WantedFrame>,
-    ready: Option<ReadyFrame>,
-}
-
-impl ReaderSlot {
-    const fn new() -> Self {
-        Self {
-            wanted: None,
-            ready: None,
-        }
-    }
-}
-
-struct ReaderChannel {
-    slot: CriticalSectionMutex<RefCell<ReaderSlot>>,
-    ask: Signal<CriticalSectionRawMutex, ()>,
-    ready: Signal<CriticalSectionRawMutex, ()>,
-    cancel: Signal<CriticalSectionRawMutex, ()>,
-}
-
-impl ReaderChannel {
-    const fn new() -> Self {
-        Self {
-            slot: CriticalSectionMutex::new(RefCell::new(ReaderSlot::new())),
-            ask: Signal::new(),
-            ready: Signal::new(),
-            cancel: Signal::new(),
-        }
-    }
-
-    async fn request(&self, wanted: WantedFrame) -> ReadyFrame {
-        struct RequestGuard<'a> {
-            channel: &'a ReaderChannel,
-        }
-
-        impl Drop for RequestGuard<'_> {
-            fn drop(&mut self) {
-                let (stale, had_wanted) = self.channel.slot.lock(|cell| {
-                    let mut slot = cell.borrow_mut();
-                    (slot.ready.take(), slot.wanted.take().is_some())
-                });
-                drop(stale);
-                if had_wanted {
-                    self.channel.cancel.signal(());
-                }
-            }
-        }
-
-        self.ready.reset();
-        let stale = self.slot.lock(|cell| {
-            let mut slot = cell.borrow_mut();
-            slot.wanted = Some(wanted);
-            slot.ready.take()
-        });
-        drop(stale);
-        self.ask.signal(());
-        let _guard = RequestGuard { channel: self };
-
-        loop {
-            if let Some(ready) = self.slot.lock(|cell| cell.borrow_mut().ready.take()) {
-                return ready;
-            }
-            self.ready.wait().await;
-        }
-    }
-}
-
 struct CameraCore {
     started: AtomicBool,
+    reader: CriticalSectionMutex<Cell<Option<CaptureReader<'static>>>>,
     sensor_kind: AtomicU8,
     control: CriticalSectionMutex<Cell<Control>>,
     changed: Signal<CriticalSectionRawMutex, ()>,
@@ -264,6 +186,7 @@ impl CameraCore {
     const fn new() -> Self {
         Self {
             started: AtomicBool::new(false),
+            reader: CriticalSectionMutex::new(Cell::new(None)),
             sensor_kind: AtomicU8::new(SENSOR_UNKNOWN),
             control: CriticalSectionMutex::new(Cell::new(Control::new(
                 WantedSettings::default_const(),
@@ -303,7 +226,6 @@ impl CameraCore {
 /// [`start`] on the capture core (`AppCpu` or `ProCpu`).
 pub struct CameraHandle<const READERS: usize> {
     core: CameraCore,
-    readers: [ReaderChannel; READERS],
 }
 
 impl<const READERS: usize> Default for CameraHandle<READERS> {
@@ -323,41 +245,37 @@ impl<const READERS: usize> CameraHandle<READERS> {
         }
         Self {
             core: CameraCore::new(),
-            readers: [const { ReaderChannel::new() }; READERS],
+        }
+    }
+
+    async fn capture_reader(&self) -> CaptureReader<'static> {
+        loop {
+            if let Some(reader) = self.core.reader.lock(|cell| cell.get()) {
+                return reader;
+            }
+            Timer::after_millis(10).await;
         }
     }
 
     /// Waits for the newest completed JPEG [`Frame`] in coherent PSRAM with
     /// sequence newer than `seen` (`None` for any available frame).
     ///
-    /// Cancellation immediately releases any PSRAM slot already claimed by the
-    /// relay task for `reader`.
+    /// Cancellation leaves no PSRAM slot pinned; dropping a returned [`Frame`]
+    /// releases its slot immediately under a critical section.
     pub async fn frame(&self, reader: usize, seen: Option<u32>) -> Frame<'static> {
         assert!(reader < READERS, "camera reader index out of bounds");
-        match self.readers[reader]
-            .request(WantedFrame::Completed(seen))
-            .await
-        {
-            ReadyFrame::Completed(frame) => frame,
-            ReadyFrame::Stream(_) => unreachable!(),
-        }
+        self.capture_reader().await.frame(seen).await
     }
 
     /// Waits for a pinned cut-through [`StreamFrame`] newer than `seen` once at
-    /// least `4 KiB` of JPEG bytes have been captured (or a newer frame has
-    /// already completed).
+    /// least [`ull_esp_platform::camera::STREAM_CHUNK_MIN`] bytes of JPEG have
+    /// been captured (or a newer frame has already completed).
     ///
-    /// Cancellation immediately unpins any PSRAM slot already claimed by the
-    /// relay task for `reader`.
+    /// Cancellation leaves no PSRAM slot pinned; dropping a returned
+    /// [`StreamFrame`] unpins its slot immediately under a critical section.
     pub async fn stream_frame(&self, reader: usize, seen: Option<u32>) -> StreamFrame<'static> {
         assert!(reader < READERS, "camera reader index out of bounds");
-        match self.readers[reader]
-            .request(WantedFrame::Stream(seen))
-            .await
-        {
-            ReadyFrame::Stream(frame) => frame,
-            ReadyFrame::Completed(_) => unreachable!(),
-        }
+        self.capture_reader().await.stream_frame(seen).await
     }
 
     /// Requests a new output [`FrameSize`]; unsupported sizes are rolled back
@@ -555,9 +473,9 @@ struct Driver {
 }
 
 /// Powers and probes the camera sensor, binds `Interrupt::I2S0` DMA capture to
-/// the calling core (typically Core 1 / `AppCpu`), arms [`PULSE`], and spawns
-/// the managed driver task plus `READERS` cancellation-safe frame relay tasks
-/// onto `spawner`.
+/// the calling core (typically Core 1 / `AppCpu`), arms [`PULSE`], exposes the
+/// `Send + Sync` [`CaptureReader`] to `handle`, and spawns the managed driver
+/// task onto `spawner`.
 pub async fn start<const READERS: usize>(
     spawner: Spawner,
     handle: &'static CameraHandle<READERS>,
@@ -624,6 +542,10 @@ pub async fn start<const READERS: usize>(
     flash.set(false);
 
     let capture = CAPTURE.init(running.capture);
+    handle
+        .core
+        .reader
+        .lock(|cell| cell.set(Some(capture.reader())));
     handle.core.update_capture_counters(capture);
     PULSE.beat_within(PULSE_BUDGET);
 
@@ -636,62 +558,10 @@ pub async fn start<const READERS: usize>(
         applied_target: initial_quality,
     };
 
-    for reader in 0..READERS {
-        spawner.spawn(
-            relay_task(&handle.core, &handle.readers[reader], capture)
-                .map_err(|_| BoardError::TaskSpawn("camera-relay"))?,
-        );
-    }
     spawner.spawn(
         driver_task(&handle.core, capture, driver).map_err(|_| BoardError::TaskSpawn("camera"))?,
     );
     Ok(())
-}
-
-#[embassy_executor::task(pool_size = MAX_READERS)]
-async fn relay_task(
-    core: &'static CameraCore,
-    channel: &'static ReaderChannel,
-    capture: &'static Capture,
-) {
-    loop {
-        channel.cancel.reset();
-        let wanted = channel.slot.lock(|cell| cell.borrow().wanted);
-        let ready = match wanted {
-            None => {
-                channel.ask.wait().await;
-                continue;
-            }
-            Some(WantedFrame::Completed(seen)) => {
-                match select(capture.frame(seen), channel.cancel.wait()).await {
-                    Either::First(frame) => ReadyFrame::Completed(frame),
-                    Either::Second(()) => continue,
-                }
-            }
-            Some(WantedFrame::Stream(seen)) => {
-                match select(capture.stream_frame(seen), channel.cancel.wait()).await {
-                    Either::First(frame) => ReadyFrame::Stream(frame),
-                    Either::Second(()) => continue,
-                }
-            }
-        };
-
-        core.update_capture_counters(capture);
-        let rejected = channel.slot.lock(|cell| {
-            let mut slot = cell.borrow_mut();
-            if slot.wanted == wanted {
-                slot.wanted = None;
-                slot.ready.replace(ready)
-            } else {
-                Some(ready)
-            }
-        });
-        let delivered = rejected.is_none();
-        drop(rejected);
-        if delivered {
-            channel.ready.signal(());
-        }
-    }
 }
 
 #[embassy_executor::task]
