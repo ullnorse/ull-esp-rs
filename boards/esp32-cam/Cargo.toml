@@ -4,10 +4,9 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 repository.workspace = true
 readme = "README.md"
-# Until ull-ov2640 and ull-ov3660 are on crates.io.
-publish = false
 description = "AI-Thinker ESP32-CAM board support package (OV2640/OV3660, PSRAM, flash LED) built on ull-esp-platform"
 categories = ["embedded", "hardware-support", "no-std"]
 keywords = ["esp32", "esp-hal", "board", "camera", "ov3660"]

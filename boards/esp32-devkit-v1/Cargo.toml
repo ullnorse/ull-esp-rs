@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 repository.workspace = true
 readme = "README.md"
 description = "ESP32 DevKit V1 board support package built on ull-esp-platform"

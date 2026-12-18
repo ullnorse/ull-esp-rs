@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 repository.workspace = true
 readme = "README.md"
 description = "Reusable ESP32/C3/C6/S3 platform mechanics (runtime, Wi-Fi, flash, OTA, fleet, setup) for Embassy"
