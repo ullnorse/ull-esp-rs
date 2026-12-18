@@ -38,10 +38,14 @@ use ull_esp_core::settings::Text;
 use ull_esp_core::setup::page::{self, FormView, Network};
 use ull_esp_core::setup::{dns, form};
 
+use crate::config::WifiConfig;
 use crate::error::EspError;
 use crate::restart::{self, Cause, NoteKind};
 use crate::settings::{self, Settings, Source};
-use crate::wifi::{AccessPointNetwork, Gateway, WifiStackResources, open_access_point};
+use crate::wifi::{
+    self, AccessPointNetwork, Gateway, StationNetworkConfig, WifiLink, WifiStackResources,
+    default_controller_config, open_access_point,
+};
 
 /// The board's address on its setup network.
 pub const SETUP_IP: Ipv4Address = Ipv4Address::new(192, 168, 4, 1);
@@ -115,13 +119,47 @@ pub async fn run(
 
     touch();
     loop {
-        Timer::after(Duration::from_secs(5)).await;
+        wifi::PULSE.beat_within(Duration::from_secs(15));
+        Timer::after(Duration::from_secs(4)).await;
         let idle = now_ms().wrapping_sub(LAST_REQUEST_MS.load(Ordering::Relaxed));
         if u64::from(idle) >= IDLE_TIMEOUT.as_millis() {
             log::info!("setup: no requests for 10 minutes, restarting");
             restart::reboot(NoteKind::Settings, "setup timed out")
         }
     }
+}
+
+/// Loads saved or built-in [`Settings`] from `flash` and either joins the
+/// configured station network (spawning [`fallback_task`] so 5 minutes without
+/// Wi-Fi reboots into setup mode) or, when [`reason`] triggers (for instance
+/// when no Wi-Fi credentials exist yet), opens the `ull-setup-xxxx` captive
+/// portal until credentials are saved.
+pub async fn start_station_or_setup<const SOCKETS: usize>(
+    spawner: Spawner,
+    wifi: WIFI<'static>,
+    mut flash: FlashStorage<'static>,
+    built_in: Settings,
+    firmware: &'static str,
+    net_config: StationNetworkConfig,
+    resources: &'static WifiStackResources<SOCKETS>,
+) -> Result<(WifiLink, &'static Settings, Source, FlashStorage<'static>), EspError> {
+    let (settings, source) = settings::load(&mut flash, built_in);
+    if let Some(why) = reason(source) {
+        log::info!("setup mode: {why}");
+        run(
+            spawner,
+            wifi,
+            flash,
+            settings,
+            firmware,
+            wifi::random_seed(),
+        )
+        .await;
+    }
+    let config = WifiConfig::new(settings.wifi_ssid.as_str(), settings.wifi_password.as_str());
+    let link = wifi::start_station_link(spawner, wifi, &config, net_config, resources)?;
+    spawner.spawn(fallback_task(link.stack()).map_err(|_| EspError::TaskSpawn("setup fallback"))?);
+    Ok((link, settings, source, flash))
 }
 
 /// What every HTTP worker shares.
@@ -158,7 +196,7 @@ async fn start(
 > {
     static RESOURCES: WifiStackResources<SOCKETS> = WifiStackResources::new();
 
-    let mut controller = WifiController::new(wifi, Default::default())?;
+    let mut controller = WifiController::new(wifi, default_controller_config())?;
     // Scanning needs station mode; do it once before opening the network.
     controller.set_config(&WifiConfiguration::Station(Default::default()))?;
     let networks = match controller.scan_async(&scan_config()).await {

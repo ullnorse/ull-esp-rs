@@ -38,6 +38,7 @@ pub use camera::{
 };
 pub use error::BoardError;
 pub use led::Led;
+pub use ull_esp_platform::wifi::{ApState, WifiLink, WifiMode};
 pub use wifi::{DEFAULT_WIFI_SOCKETS, Wifi, WifiStation};
 
 /// The microSD pins, unconfigured. esp-hal has no SDMMC host driver; in SPI
@@ -55,6 +56,7 @@ pub struct SdPins {
 /// `Peripherals`.
 pub struct BoardParts {
     pub timg1: p::TIMG1<'static>,
+    pub lpwr: p::LPWR<'static>,
     pub flash: p::FLASH<'static>,
     pub wifi: p::WIFI<'static>,
     pub psram: p::PSRAM<'static>,
@@ -72,6 +74,7 @@ macro_rules! board_parts {
     ($peripherals:ident) => {
         $crate::BoardParts {
             timg1: $peripherals.TIMG1,
+            lpwr: $peripherals.LPWR,
             flash: $peripherals.FLASH,
             wifi: $peripherals.WIFI,
             psram: $peripherals.PSRAM,
@@ -136,9 +139,9 @@ macro_rules! take_board {
 
 /// The board's resources. Each field is moved out at most once.
 pub struct Board {
-    /// TIMG1, for the task and hardware watchdog in single-core builds. Leave
-    /// unstarted when both cores and PSRAM are active on ESP32 v3.0/v3.1,
-    /// where `esp-hal` uses `TIMG1`'s MWDT for the WDT-3.15 cache-livelock
+    /// Task and hardware watchdog: uses `TIMG1` MWDT in single-core builds and
+    /// automatically switches to `RWDT` (`LPWR`) in dual-core coherent PSRAM
+    /// builds where `esp-hal` reserves `TIMG1` for the WDT-3.15 cache-livelock
     /// workaround.
     pub watchdog: Watchdog,
     pub flash: Flash,
@@ -204,7 +207,7 @@ impl Board {
             }
         );
         Self {
-            watchdog: Watchdog::new(parts.timg1),
+            watchdog: Watchdog::new(parts.timg1, parts.lpwr),
             flash: Flash::new(parts.flash),
             wifi: Wifi {
                 peripheral: parts.wifi,

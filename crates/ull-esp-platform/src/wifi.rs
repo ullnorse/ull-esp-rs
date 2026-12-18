@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
@@ -6,7 +6,9 @@ use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{
     Config as NetConfig, Ipv4Address, Ipv4Cidr, Stack, StackResources, StaticConfigV4,
 };
-use embassy_time::{Duration, Timer};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::watch::Watch;
+use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::ap::{AccessPointConfig, EventInfo};
 use esp_radio::wifi::{
@@ -19,8 +21,134 @@ pub use ull_esp_core::setup::dhcp::Gateway;
 
 use crate::config::{WifiConfig, access_point_configuration, station_wifi_configuration};
 use crate::error::EspError;
+use crate::watchdog::Pulse;
 
 pub type WifiRunner = embassy_net::Runner<'static, WifiDevice>;
+
+/// Progress pulse of the active Wi-Fi supervisor task ([`connection_task`] in
+/// station mode or [`clients_task`] in access-point mode).
+pub static PULSE: Pulse = Pulse::new("wifi");
+
+/// Progress pulse of the SoftAP DHCP server task ([`dhcp_task`]).
+pub static DHCP_PULSE: Pulse = Pulse::new("dhcp");
+
+/// Maximum idle sleep before Wi-Fi / DHCP tasks wake to beat their pulses
+/// (`<= HARDWARE_TIMEOUT / 2`).
+const PULSE_STEP: Duration = Duration::from_secs(4);
+/// Deadline promised on each normal Wi-Fi / DHCP heartbeat.
+const PULSE_BUDGET: Duration = Duration::from_secs(15);
+/// Deadline promised across `controller.connect_async()`, which scans channels
+/// and completes WPA2 association before returning.
+const CONNECT_PULSE_BUDGET: Duration = Duration::from_secs(30);
+/// SoftAP station inactivity timeout in seconds (`10` is ESP-IDF's minimum
+/// valid AP value; `< 10` returns `ESP_ERR_INVALID_ARG`).
+const AP_INACTIVE_TIME_SECS: u16 = 10;
+
+/// Bounded exponential backoff schedule between station reconnect attempts.
+const RECONNECT_BACKOFFS: [Duration; 5] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+];
+
+const AP_STATE_WATCHERS: usize = 16;
+
+/// Operating mode of a started [`WifiLink`].
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum WifiMode {
+    AccessPoint,
+    Station,
+}
+
+/// Live SoftAP association state tracked from `esp-radio` AP station events.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub struct ApState {
+    pub associated_clients: u8,
+    pub disconnect_epoch: u32,
+}
+
+/// Copyable handle to a started Wi-Fi network stack and its mode-aware link
+/// queries.
+#[derive(Copy, Clone)]
+pub struct WifiLink {
+    stack: Stack<'static>,
+    mode: WifiMode,
+}
+
+impl WifiLink {
+    pub const fn new(stack: Stack<'static>, mode: WifiMode) -> Self {
+        Self { stack, mode }
+    }
+
+    pub const fn access_point(stack: Stack<'static>) -> Self {
+        Self::new(stack, WifiMode::AccessPoint)
+    }
+
+    pub const fn station(stack: Stack<'static>) -> Self {
+        Self::new(stack, WifiMode::Station)
+    }
+
+    pub const fn stack(self) -> Stack<'static> {
+        self.stack
+    }
+
+    pub const fn mode(self) -> WifiMode {
+        self.mode
+    }
+
+    /// Current link RSSI in dBm: weakest associated client in
+    /// [`WifiMode::AccessPoint`], or the router RSSI in [`WifiMode::Station`].
+    pub fn rssi_dbm(self) -> Option<i8> {
+        match self.mode {
+            WifiMode::AccessPoint => access_point_rssi_dbm(),
+            WifiMode::Station => rssi_dbm().and_then(|dbm| i8::try_from(dbm).ok()),
+        }
+    }
+
+    /// Current SoftAP association state in [`WifiMode::AccessPoint`], or `None`
+    /// in [`WifiMode::Station`].
+    pub fn ap_state(self) -> Option<ApState> {
+        match self.mode {
+            WifiMode::AccessPoint => Some(ap_state()),
+            WifiMode::Station => None,
+        }
+    }
+
+    /// Waits until the radio link has no peer:
+    ///
+    /// - In [`WifiMode::AccessPoint`], waits until an AP station-disconnect
+    ///   event transitions `associated_clients` to `0` (`disconnect_epoch`
+    ///   changes from its value when this method was called, so it never fires
+    ///   spuriously on startup before any client has connected).
+    /// - In [`WifiMode::Station`], waits until `!stack.is_link_up()`.
+    pub fn wait_disconnect_to_zero(self) -> impl Future<Output = ()> {
+        let initial_epoch = match self.mode {
+            WifiMode::AccessPoint => ap_state().disconnect_epoch,
+            WifiMode::Station => 0,
+        };
+        async move {
+            match self.mode {
+                WifiMode::AccessPoint => {
+                    let disconnected_to_zero = |state: &ApState| {
+                        state.associated_clients == 0 && state.disconnect_epoch != initial_epoch
+                    };
+                    if let Some(mut rx) = AP_STATE.receiver() {
+                        rx.get_and(disconnected_to_zero).await;
+                    } else {
+                        while !disconnected_to_zero(&ap_state()) {
+                            Timer::after(Duration::from_millis(100)).await;
+                        }
+                    }
+                }
+                WifiMode::Station => {
+                    self.stack.wait_link_down().await;
+                }
+            }
+        }
+    }
+}
 
 pub struct StationNetworkConfig {
     stack: NetConfig,
@@ -84,6 +212,18 @@ impl Default for StationNetworkConfig {
     }
 }
 
+/// Builds the base [`ControllerConfig`] used across station, SoftAP, and setup
+/// modes.
+///
+/// Sets `tx_queue_size` to `usize::MAX / 2` so `WIFI_TX_INFLIGHT` counts leaked
+/// by `libnet80211.a`'s non-PP `ic_ebuf_recycle_tx` paths (`ieee80211_pwrsave`
+/// / `pwrsave_flushq`) can never reach `TX_QUEUE_SIZE` and permanently wedge
+/// `rx_token()` / `tx_token()`. ESP-IDF's C driver still enforces
+/// `dynamic_tx_buf_num = 32` directly.
+pub(crate) fn default_controller_config() -> ControllerConfig {
+    ControllerConfig::default().with_tx_queue_size(usize::MAX / 2)
+}
+
 /// Creates the Wi-Fi station controller and network stack without starting
 /// or configuring the radio.
 ///
@@ -97,7 +237,7 @@ pub fn init_station<const SOCKETS: usize>(
     resources: &'static WifiStackResources<SOCKETS>,
     config: StationNetworkConfig,
 ) -> Result<WifiStackParts, EspError> {
-    let controller = WifiController::new(wifi, Default::default())?;
+    let controller = WifiController::new(wifi, default_controller_config())?;
     let (stack, runner) = embassy_net::new(
         WifiDevice::station(),
         config.stack,
@@ -130,13 +270,25 @@ pub fn start_station<const SOCKETS: usize>(
     net_config: StationNetworkConfig,
     resources: &'static WifiStackResources<SOCKETS>,
 ) -> Result<Stack<'static>, EspError> {
+    Ok(start_station_link(spawner, wifi, config, net_config, resources)?.stack())
+}
+
+/// Like [`start_station`], returning a mode-aware [`WifiLink`].
+pub fn start_station_link<const SOCKETS: usize>(
+    spawner: Spawner,
+    wifi: WIFI<'static>,
+    config: &WifiConfig<'_>,
+    net_config: StationNetworkConfig,
+    resources: &'static WifiStackResources<SOCKETS>,
+) -> Result<WifiLink, EspError> {
     let max_tx_power_qdbm = net_config.max_tx_power_qdbm;
     let mut parts = init_station(wifi, random_seed(), resources, net_config)?;
     configure(&mut parts.controller, config)?;
     tune_station(&mut parts.controller, max_tx_power_qdbm)?;
+    PULSE.beat_within(CONNECT_PULSE_BUDGET);
     spawner.spawn(connection_task(parts.controller).map_err(|_| EspError::TaskSpawn("wifi"))?);
     spawner.spawn(runner_task(parts.runner).map_err(|_| EspError::TaskSpawn("net"))?);
-    Ok(parts.stack)
+    Ok(WifiLink::station(parts.stack))
 }
 
 /// The board's side of its own network.
@@ -188,14 +340,26 @@ pub fn start_access_point<const SOCKETS: usize>(
     network: AccessPointNetwork,
     resources: &'static WifiStackResources<SOCKETS>,
 ) -> Result<Stack<'static>, EspError> {
+    Ok(start_access_point_link(spawner, wifi, config, network, resources)?.stack())
+}
+
+/// Like [`start_access_point`], returning a mode-aware [`WifiLink`].
+pub fn start_access_point_link<const SOCKETS: usize>(
+    spawner: Spawner,
+    wifi: WIFI<'static>,
+    config: &WifiConfig<'_>,
+    network: AccessPointNetwork,
+    resources: &'static WifiStackResources<SOCKETS>,
+) -> Result<WifiLink, EspError> {
     let config = prepare_access_point_config(access_point_configuration(config)?, network);
     let controller_config =
-        ControllerConfig::default().with_initial_config(WifiConfiguration::AccessPoint(config));
+        default_controller_config().with_initial_config(WifiConfiguration::AccessPoint(config));
     let mut controller = WifiController::new(wifi, controller_config)?;
     tune_radio(&mut controller, true, network.max_tx_power_qdbm)?;
     let stack = start_access_point_stack(spawner, network, resources, random_seed())?;
+    PULSE.beat_within(PULSE_BUDGET);
     spawner.spawn(clients_task(controller).map_err(|_| EspError::TaskSpawn("wifi"))?);
-    Ok(stack)
+    Ok(WifiLink::access_point(stack))
 }
 
 /// The part setup mode and [`start_access_point`] share: the radio in
@@ -232,6 +396,7 @@ fn start_access_point_stack<const SOCKETS: usize>(
     resources: &'static WifiStackResources<SOCKETS>,
     seed: u64,
 ) -> Result<Stack<'static>, EspError> {
+    reset_ap_associated_clients();
     let (stack, runner) = embassy_net::new(
         WifiDevice::access_point(),
         NetConfig::ipv4_static(StaticConfigV4 {
@@ -242,6 +407,7 @@ fn start_access_point_stack<const SOCKETS: usize>(
         resources.stack.init(StackResources::new()),
         seed,
     );
+    DHCP_PULSE.beat_within(PULSE_BUDGET);
     spawner.spawn(runner_task(runner).map_err(|_| EspError::TaskSpawn("net"))?);
     spawner.spawn(dhcp_task(stack, network).map_err(|_| EspError::TaskSpawn("dhcp"))?);
     Ok(stack)
@@ -256,7 +422,9 @@ pub fn tune_station(
     tune_radio(controller, false, max_tx_power_qdbm)
 }
 
-/// Locks 2.4 GHz to 20 MHz (`HT20`) and applies an optional transmit power cap.
+/// Locks 2.4 GHz to 20 MHz (`HT20`), tunes SoftAP PMF and station inactivity
+/// eviction when `access_point` is `true`, and applies an optional transmit
+/// power cap.
 fn tune_radio(
     controller: &mut WifiController<'static>,
     access_point: bool,
@@ -267,6 +435,16 @@ fn tune_radio(
         Err(WifiError::Other) => sys::set_20mhz_bandwidth(access_point)?,
         Err(err) => return Err(err.into()),
     }
+    if access_point {
+        if let Err(rc) = sys::disable_ap_pmf() {
+            log::warn!("wifi: failed to disable SoftAP PMF (esp_err={rc})");
+        }
+        if let Err(rc) = sys::set_ap_inactive_time(AP_INACTIVE_TIME_SECS) {
+            log::warn!(
+                "wifi: failed to set SoftAP inactive time to {AP_INACTIVE_TIME_SECS}s (esp_err={rc})"
+            );
+        }
+    }
     if let Some(qdbm) = max_tx_power_qdbm {
         controller.set_max_tx_power(qdbm)?;
     }
@@ -276,19 +454,56 @@ fn tune_radio(
 /// Clients that can be joined at once.
 const MAX_CLIENTS: u16 = 4;
 
-/// Logs clients coming and going, and keeps the controller: dropping it
-/// stops the radio.
+static AP_ASSOCIATED_CLIENTS: AtomicU8 = AtomicU8::new(0);
+static AP_STATE: Watch<CriticalSectionRawMutex, ApState, AP_STATE_WATCHERS> =
+    Watch::new_with(ApState {
+        associated_clients: 0,
+        disconnect_epoch: 0,
+    });
+
+fn reset_ap_associated_clients() {
+    AP_STATE.sender().send_modify(|slot| {
+        let state = slot.get_or_insert_with(ApState::default);
+        state.associated_clients = 0;
+        AP_ASSOCIATED_CLIENTS.store(0, Ordering::Release);
+    });
+}
+
+/// Current SoftAP association count and monotonic disconnect epoch.
+pub fn ap_state() -> ApState {
+    AP_STATE.try_get().unwrap_or_default()
+}
+
+/// Logs clients coming and going, updates [`ApState`], beats [`PULSE`], and
+/// keeps the controller alive: dropping it stops the radio.
 #[embassy_executor::task]
 async fn clients_task(controller: WifiController<'static>) {
     loop {
-        match controller
-            .wait_for_access_point_connected_event_async()
-            .await
-        {
+        PULSE.beat_within(PULSE_BUDGET);
+        let Ok(event) = with_timeout(
+            PULSE_STEP,
+            controller.wait_for_access_point_connected_event_async(),
+        )
+        .await
+        else {
+            continue;
+        };
+        match event {
             Ok(EventInfo::Connected(client)) => {
+                AP_STATE.sender().send_modify(|slot| {
+                    let state = slot.get_or_insert_with(ApState::default);
+                    state.associated_clients = state.associated_clients.saturating_add(1);
+                    AP_ASSOCIATED_CLIENTS.store(state.associated_clients, Ordering::Release);
+                });
                 log::info!("wifi: client {} joined", client.aid);
             }
             Ok(EventInfo::Disconnected(client)) => {
+                AP_STATE.sender().send_modify(|slot| {
+                    let state = slot.get_or_insert_with(ApState::default);
+                    state.associated_clients = state.associated_clients.saturating_sub(1);
+                    state.disconnect_epoch = state.disconnect_epoch.wrapping_add(1);
+                    AP_ASSOCIATED_CLIENTS.store(state.associated_clients, Ordering::Release);
+                });
                 log::info!("wifi: client {} left: {:?}", client.aid, client.reason);
             }
             Err(err) => {
@@ -314,13 +529,17 @@ async fn dhcp_task(stack: Stack<'static>, network: AccessPointNetwork) {
     let mut request = [0u8; dhcp::PACKET_MAX];
     let mut reply = [0u8; dhcp::PACKET_MAX];
     loop {
-        let Ok((len, _)) = socket.recv_from(&mut request).await else {
+        DHCP_PULSE.beat_within(PULSE_BUDGET);
+        let Ok(Ok((len, _))) = with_timeout(PULSE_STEP, socket.recv_from(&mut request)).await
+        else {
             continue;
         };
         if let Some(reply_len) = server.handle(&request[..len], &mut reply) {
             let to = (Ipv4Address::BROADCAST, dhcp::CLIENT_PORT);
-            if let Err(err) = socket.send_to(&reply[..reply_len], to).await {
-                log::warn!("dhcp: reply failed: {err:?}");
+            match with_timeout(PULSE_STEP, socket.send_to(&reply[..reply_len], to)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => log::warn!("dhcp: reply failed: {err:?}"),
+                Err(_) => log::warn!("dhcp: reply timed out"),
             }
         }
     }
@@ -343,9 +562,11 @@ pub fn configure(
 
 /// Last RSSI of the station link in dBm; 0 while unknown or disconnected.
 static RSSI_DBM: AtomicI32 = AtomicI32::new(0);
-const RSSI_SAMPLE_PERIOD: Duration = Duration::from_secs(10);
+/// Sample RSSI every other [`PULSE_STEP`] wakeup (~8 s).
+const RSSI_SAMPLE_TICKS: u8 = 2;
 
-/// Signal strength of the current Wi-Fi link, sampled by [`connection_task`].
+/// Signal strength of the current Wi-Fi station link, sampled by
+/// [`connection_task`].
 pub fn rssi_dbm() -> Option<i32> {
     match RSSI_DBM.load(Ordering::Relaxed) {
         0 => None,
@@ -356,7 +577,14 @@ pub fn rssi_dbm() -> Option<i32> {
 /// Signal strength in dBm of the weakest client joined to the board's access
 /// point, or `None` when no client is associated or the radio has not measured
 /// a non-zero RSSI yet.
+///
+/// Fast-paths to `None` when `associated_clients == 0` so we never call
+/// blocking `esp_wifi_ap_get_sta_list` (`ieee80211_ioctl` on `ppTask`) while
+/// no station is associated.
 pub fn access_point_rssi_dbm() -> Option<i8> {
+    if AP_ASSOCIATED_CLIENTS.load(Ordering::Acquire) == 0 {
+        return None;
+    }
     sys::access_point_rssi_dbm()
 }
 
@@ -366,21 +594,30 @@ fn sample_rssi(controller: &WifiController<'static>) {
 
 #[embassy_executor::task]
 pub async fn connection_task(mut controller: WifiController<'static>) {
+    let mut attempt: usize = 0;
     loop {
+        PULSE.beat_within(CONNECT_PULSE_BUDGET);
         match controller.connect_async().await {
             Ok(_) => {
+                attempt = 0;
                 log::info!("wifi connected");
                 sample_rssi(&controller);
+                let mut rssi_ticks: u8 = 0;
                 loop {
+                    PULSE.beat_within(PULSE_BUDGET);
                     let disconnect = controller.wait_for_disconnect_async();
-                    match select(disconnect, Timer::after(RSSI_SAMPLE_PERIOD)).await {
+                    match select(disconnect, Timer::after(PULSE_STEP)).await {
                         Either::First(Ok(_)) => log::warn!("wifi disconnected"),
                         Either::First(Err(err)) => {
                             log::warn!("wifi disconnect wait failed: {err:?}");
                             Timer::after(Duration::from_secs(2)).await;
                         }
                         Either::Second(()) => {
-                            sample_rssi(&controller);
+                            rssi_ticks = rssi_ticks.wrapping_add(1);
+                            if rssi_ticks >= RSSI_SAMPLE_TICKS {
+                                rssi_ticks = 0;
+                                sample_rssi(&controller);
+                            }
                             continue;
                         }
                     }
@@ -389,8 +626,14 @@ pub async fn connection_task(mut controller: WifiController<'static>) {
                 RSSI_DBM.store(0, Ordering::Relaxed);
             }
             Err(err) => {
-                log::warn!("wifi connect failed: {err:?}");
-                Timer::after(Duration::from_secs(5)).await;
+                let backoff = RECONNECT_BACKOFFS[attempt];
+                attempt = (attempt + 1).min(RECONNECT_BACKOFFS.len() - 1);
+                log::warn!(
+                    "wifi connect failed: {err:?}; retrying in {} ms",
+                    backoff.as_millis()
+                );
+                PULSE.beat_within(PULSE_BUDGET);
+                Timer::after(backoff).await;
             }
         }
     }
@@ -403,94 +646,82 @@ pub async fn runner_task(mut runner: WifiRunner) {
 
 #[allow(unsafe_code)]
 mod sys {
-    use core::ffi::{c_int, c_uint};
-
     use esp_radio::wifi::WifiError;
+    #[cfg(feature = "esp32")]
+    use esp_wifi_sys_esp32 as wifi_sys;
+    #[cfg(feature = "esp32c3")]
+    use esp_wifi_sys_esp32c3 as wifi_sys;
+    #[cfg(feature = "esp32c6")]
+    use esp_wifi_sys_esp32c6 as wifi_sys;
+    #[cfg(feature = "esp32s3")]
+    use esp_wifi_sys_esp32s3 as wifi_sys;
 
-    const WIFI_IF_STA: c_uint = 0;
-    const WIFI_IF_AP: c_uint = 1;
-    const WIFI_BW20: c_uint = 1;
-
-    /// Matches `ESP_WIFI_MAX_CONN_NUM` in `esp-wifi-sys-*` (`15` on ESP32/S3,
-    /// `10` on C3/C6).
-    #[cfg(any(feature = "esp32", feature = "esp32s3"))]
-    const MAX_STA_LIST: usize = 15;
-    #[cfg(any(feature = "esp32c3", feature = "esp32c6"))]
-    const MAX_STA_LIST: usize = 10;
     #[cfg(not(any(
         feature = "esp32",
         feature = "esp32s3",
         feature = "esp32c3",
         feature = "esp32c6"
     )))]
-    compile_error!(
-        "MAX_STA_LIST must match ESP_WIFI_MAX_CONN_NUM for the selected ESP chip feature"
-    );
+    compile_error!("select one of the ESP chip features: esp32, esp32s3, esp32c3, esp32c6");
 
-    #[repr(C, align(4))]
-    #[derive(Copy, Clone)]
-    struct WifiStaInfo {
-        mac: [u8; 6],
-        rssi: i8,
-        _pad: u8,
-        _flags: u32,
-    }
+    use wifi_sys::include::{
+        ESP_OK, esp_err_t, esp_wifi_ap_get_sta_list, esp_wifi_get_config, esp_wifi_set_bandwidths,
+        esp_wifi_set_config, esp_wifi_set_inactive_time, wifi_bandwidth_t_WIFI_BW20,
+        wifi_bandwidths_t, wifi_config_t, wifi_interface_t_WIFI_IF_AP,
+        wifi_interface_t_WIFI_IF_STA, wifi_sta_list_t,
+    };
 
-    impl WifiStaInfo {
-        const ZERO: Self = Self {
-            mac: [0; 6],
-            rssi: 0,
-            _pad: 0,
-            _flags: 0,
-        };
-    }
-
-    #[repr(C)]
-    #[derive(Copy, Clone)]
-    struct WifiStaList {
-        sta: [WifiStaInfo; MAX_STA_LIST],
-        num: c_int,
-    }
-
-    #[repr(C)]
-    struct WifiBandwidths {
-        ghz_2g: c_uint,
-        ghz_5g: c_uint,
-    }
-
-    unsafe extern "C" {
-        fn esp_wifi_ap_get_sta_list(sta: *mut WifiStaList) -> c_int;
-        fn esp_wifi_set_bandwidths(ifx: c_uint, bw: *mut WifiBandwidths) -> c_int;
-    }
+    const OK: esp_err_t = ESP_OK as esp_err_t;
 
     pub(super) fn set_20mhz_bandwidth(access_point: bool) -> Result<(), WifiError> {
         let ifx = if access_point {
-            WIFI_IF_AP
+            wifi_interface_t_WIFI_IF_AP
         } else {
-            WIFI_IF_STA
+            wifi_interface_t_WIFI_IF_STA
         };
-        let mut bw = WifiBandwidths {
-            ghz_2g: WIFI_BW20,
+        let mut bw = wifi_bandwidths_t {
+            ghz_2g: wifi_bandwidth_t_WIFI_BW20,
             ghz_5g: 0,
         };
+        // SAFETY: `bw` is a valid initialized `wifi_bandwidths_t` on the stack.
         let rc = unsafe { esp_wifi_set_bandwidths(ifx, &raw mut bw) };
-        if rc == 0 {
+        if rc == OK {
             Ok(())
         } else {
             Err(WifiError::Other)
         }
     }
 
+    pub(super) fn disable_ap_pmf() -> Result<(), esp_err_t> {
+        // SAFETY: `wifi_config_t` is a plain C union of POD arrays/integers/bools.
+        let mut cfg: wifi_config_t = unsafe { core::mem::zeroed() };
+        // SAFETY: `cfg` is writable and sized per `esp-wifi-sys` bindgen layout.
+        let rc = unsafe { esp_wifi_get_config(wifi_interface_t_WIFI_IF_AP, &raw mut cfg) };
+        if rc != OK {
+            return Err(rc);
+        }
+        cfg.ap.pmf_cfg.capable = false;
+        cfg.ap.pmf_cfg.required = false;
+        // SAFETY: `cfg.ap` holds the active SoftAP configuration with PMF cleared.
+        let rc = unsafe { esp_wifi_set_config(wifi_interface_t_WIFI_IF_AP, &raw mut cfg) };
+        if rc == OK { Ok(()) } else { Err(rc) }
+    }
+
+    pub(super) fn set_ap_inactive_time(secs: u16) -> Result<(), esp_err_t> {
+        // SAFETY: `WIFI_IF_AP` is initialized and started before `tune_radio`.
+        let rc = unsafe { esp_wifi_set_inactive_time(wifi_interface_t_WIFI_IF_AP, secs) };
+        if rc == OK { Ok(()) } else { Err(rc) }
+    }
+
     pub(super) fn access_point_rssi_dbm() -> Option<i8> {
-        let mut list = WifiStaList {
-            sta: [WifiStaInfo::ZERO; MAX_STA_LIST],
-            num: 0,
-        };
+        // SAFETY: `wifi_sta_list_t` is a plain C struct of POD fields.
+        let mut list: wifi_sta_list_t = unsafe { core::mem::zeroed() };
+        // SAFETY: `list` is a valid writable `wifi_sta_list_t` on the stack.
         let rc = unsafe { esp_wifi_ap_get_sta_list(&raw mut list) };
-        if rc != 0 {
+        if rc != OK {
             return None;
         }
-        let count = usize::try_from(list.num).ok()?.min(MAX_STA_LIST);
+        let count = usize::try_from(list.num).ok()?.min(list.sta.len());
         if count == 0 {
             return None;
         }

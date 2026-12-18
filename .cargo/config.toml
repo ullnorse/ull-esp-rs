@@ -47,6 +47,10 @@ s3-clippy = "clippy --config .cargo/esp32s3.toml"
 
 [env]
 ESP_LOG = "info"
+# Prevent esp-radio 1.0.0-rc.0's `PENDING` + `INFLIGHT == 0` 100% CPU Core 0
+# livelock on `ESP_ERR_NO_MEM` (TCP retransmits dropped frames cleanly) and
+# free ~1.5 KiB of internal SRAM.
+ESP_RADIO_CONFIG_WIFI_TX_RETRY = "false"
 # ESP32 builds. esp-hal 1.3 defaults the ESP32 minimum chip revision to v3.0 (300). The
 # DevKit V1 on hand is v1.0, so allow it; this also keeps esp-hal's
 # workarounds for older silicon compiled in.

@@ -112,7 +112,8 @@ macro_rules! take_board {
 /// resource twice is a compile error. The LED, charger and input lines are
 /// set up when the board is built, so they are in a known state from boot.
 pub struct Board {
-    /// TIMG1, for the task and hardware watchdog.
+    /// TIMG1, for the task and hardware watchdog (`LPWR` stays free in
+    /// `peripherals` for deep sleep via `esp_hal::rtc_cntl::sleep::LowPower`).
     pub watchdog: Watchdog,
     pub flash: Flash,
     /// The Wi-Fi peripheral, for `ull_esp_platform::wifi::start_station`.
@@ -146,7 +147,7 @@ impl Board {
 
     pub fn from_parts(parts: BoardParts) -> Self {
         Self {
-            watchdog: Watchdog::new(parts.timg1),
+            watchdog: Watchdog::from_timg1(parts.timg1),
             flash: Flash::new(parts.flash),
             wifi: parts.wifi,
             i2c0: I2c0::new(parts.i2c0, parts.gpio7, parts.gpio6),

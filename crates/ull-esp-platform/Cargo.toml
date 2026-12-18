@@ -30,6 +30,7 @@ unsafe_code = "deny"
 
 [features]
 esp32 = [
+    "dep:esp-wifi-sys-esp32",
     "esp-alloc/esp32",
     "esp-bootloader-esp-idf/esp32",
     "esp-hal/esp32",
@@ -38,6 +39,7 @@ esp32 = [
     "esp-rtos/esp32",
 ]
 esp32c3 = [
+    "dep:esp-wifi-sys-esp32c3",
     "esp-alloc/esp32c3",
     "esp-bootloader-esp-idf/esp32c3",
     "esp-hal/esp32c3",
@@ -46,6 +48,7 @@ esp32c3 = [
     "esp-rtos/esp32c3",
 ]
 esp32c6 = [
+    "dep:esp-wifi-sys-esp32c6",
     "esp-alloc/esp32c6",
     "esp-bootloader-esp-idf/esp32c6",
     "esp-hal/esp32c6",
@@ -54,6 +57,7 @@ esp32c6 = [
     "esp-rtos/esp32c6",
 ]
 esp32s3 = [
+    "dep:esp-wifi-sys-esp32s3",
     "esp-alloc/esp32s3",
     "esp-bootloader-esp-idf/esp32s3",
     "esp-hal/esp32s3",
@@ -75,6 +79,10 @@ esp-hal.workspace = true
 esp-println.workspace = true
 esp-radio.workspace = true
 esp-rtos.workspace = true
+esp-wifi-sys-esp32 = { version = "0.4.0", optional = true }
+esp-wifi-sys-esp32c3 = { version = "0.4.0", optional = true }
+esp-wifi-sys-esp32c6 = { version = "0.4.0", optional = true }
+esp-wifi-sys-esp32s3 = { version = "0.4.0", optional = true }
 heapless.workspace = true
 portable-atomic.workspace = true
 log.workspace = true

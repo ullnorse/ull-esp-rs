@@ -35,6 +35,7 @@ pub use error::BoardError;
 pub use i2c::I2c0;
 pub use led::StatusLed;
 pub use spi::{Spi2, Spi2Cs};
+pub use ull_esp_platform::wifi::{ApState, WifiLink, WifiMode};
 pub use wifi::{DEFAULT_WIFI_SOCKETS, Wifi, WifiStation};
 
 /// The peripherals the ESP32-C3 SuperMini mapping uses. Build it with
@@ -43,6 +44,7 @@ pub use wifi::{DEFAULT_WIFI_SOCKETS, Wifi, WifiStation};
 /// `GPIO20` and `GPIO21` available to the app.
 pub struct BoardParts {
     pub timg1: p::TIMG1<'static>,
+    pub lpwr: p::LPWR<'static>,
     pub flash: p::FLASH<'static>,
     pub wifi: p::WIFI<'static>,
     pub i2c0: p::I2C0<'static>,
@@ -74,6 +76,7 @@ macro_rules! take_board {
     ($peripherals:ident) => {
         $crate::Board::from_parts($crate::BoardParts {
             timg1: $peripherals.TIMG1,
+            lpwr: $peripherals.LPWR,
             flash: $peripherals.FLASH,
             wifi: $peripherals.WIFI,
             i2c0: $peripherals.I2C0,
@@ -133,7 +136,7 @@ impl Board {
 
     pub fn from_parts(parts: BoardParts) -> Self {
         Self {
-            watchdog: Watchdog::new(parts.timg1),
+            watchdog: Watchdog::new(parts.timg1, parts.lpwr),
             flash: Flash::new(parts.flash),
             wifi: Wifi {
                 peripheral: parts.wifi,

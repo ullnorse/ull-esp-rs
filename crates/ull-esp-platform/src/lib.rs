@@ -1,5 +1,8 @@
 #![no_std]
-#![cfg_attr(any(feature = "esp32", feature = "esp32s3"), feature(asm_experimental_arch))]
+#![cfg_attr(
+    any(feature = "esp32", feature = "esp32s3"),
+    feature(asm_experimental_arch)
+)]
 
 #[cfg(feature = "esp32")]
 pub mod camera;
@@ -7,8 +10,11 @@ pub mod config;
 pub mod error;
 pub mod flash;
 pub mod fleet;
+pub mod heap;
 pub mod http;
 pub mod i2c;
+#[cfg(any(feature = "esp32", feature = "esp32s3"))]
+pub mod mcpwm;
 pub mod ota;
 pub mod restart;
 pub mod runtime;

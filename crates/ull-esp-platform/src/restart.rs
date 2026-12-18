@@ -1,10 +1,11 @@
-//! Restart reasons that survive the reset, and the panic handler that leaves
-//! one.
+//! Restart reasons that survive the reset, an emergency shutdown hook, and a
+//! dual-core-safe panic handler.
 //!
 //! Reset on purpose with [`reboot`] instead of `software_reset`, so the next
-//! boot knows why. The crate's panic handler logs the panic, keeps its
-//! location and message, and resets the device instead of hanging. The next
-//! boot reads the reason with [`last`] and the fleet agent reports it.
+//! boot knows why. Register an actuator / strapping-pin cutoff with
+//! [`set_emergency_shutdown`] so panics and reboots drive outputs safe in
+//! microseconds before logging or resetting. The next boot reads the reason
+//! with [`last`] and the fleet agent reports it.
 
 use core::cell::RefCell;
 use core::fmt::Write as _;
@@ -12,7 +13,7 @@ use core::fmt::Write as _;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use esp_hal::rtc_cntl::SocResetReason;
-use portable_atomic::{AtomicU32, Ordering};
+use portable_atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use ull_esp_core::restart::{self as core_restart, ChipReset, DetailWriter, NOTE_WORDS};
 
 pub use ull_esp_core::restart::{Cause, NoteKind, Restart};
@@ -24,8 +25,33 @@ static NOTE: [AtomicU32; NOTE_WORDS] = [const { AtomicU32::new(0) }; NOTE_WORDS]
 static LAST: Mutex<CriticalSectionRawMutex, RefCell<Option<Restart>>> =
     Mutex::new(RefCell::new(None));
 
-/// How long a panic waits before the reset, so its log line gets out.
-const PANIC_RESET_DELAY_MS: u64 = 1000;
+static EMERGENCY_SHUTDOWN: AtomicUsize = AtomicUsize::new(0);
+static PANICKING: AtomicBool = AtomicBool::new(false);
+
+/// How long the first panicking core waits for UART FIFO drain before reset.
+const PANIC_RESET_DELAY_US: u32 = 200_000;
+/// How long a second panicking core spins before reset while the first writes
+/// its RTC note and log line.
+const SECOND_PANIC_RESET_DELAY_US: u32 = 100_000;
+
+/// Registers a lock-free emergency shutdown hook invoked immediately at the
+/// start of [`on_panic`] (before any logging, mutex acquisition, or delay) and
+/// before [`reboot`] resets the SoC.
+pub fn set_emergency_shutdown(hook: fn()) {
+    EMERGENCY_SHUTDOWN.store(hook as usize, Ordering::Release);
+}
+
+#[inline(always)]
+fn run_emergency_shutdown() {
+    let raw = EMERGENCY_SHUTDOWN.load(Ordering::Acquire);
+    if raw != 0 {
+        #[allow(unsafe_code)]
+        // SAFETY: `EMERGENCY_SHUTDOWN` holds either `0` or a valid `fn()`
+        // pointer stored by `set_emergency_shutdown`.
+        let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(raw) };
+        hook();
+    }
+}
 
 /// Why this boot happened. The first call reads and clears the note, so a
 /// later reset that leaves none is not blamed on an old one; call it early
@@ -42,7 +68,8 @@ pub fn last() -> Restart {
     })
 }
 
-/// Leaves a note and resets the device.
+/// Leaves a note, runs any registered emergency shutdown hook, and resets the
+/// device.
 pub fn reboot(kind: NoteKind, detail: &str) -> ! {
     // Read the previous note first, or this one would be cleared by it.
     let _ = last();
@@ -51,17 +78,28 @@ pub fn reboot(kind: NoteKind, detail: &str) -> ! {
 
 /// Without touching [`LAST`], which a panic may have left borrowed.
 fn note_and_reset(kind: NoteKind, detail: &str) -> ! {
-    let mut words = [0u32; NOTE_WORDS];
-    core_restart::encode(kind, detail, &mut words);
-    write_note(&words);
+    run_emergency_shutdown();
+    record_note(kind, detail);
     esp_hal::system::software_reset()
 }
 
-/// The panic handler: log, keep the message for the next boot, reset.
-/// Every firmware that links this crate gets it.
+fn record_note(kind: NoteKind, detail: &str) {
+    let mut words = [0u32; NOTE_WORDS];
+    core_restart::encode(kind, detail, &mut words);
+    write_note(&words);
+}
+
+/// The panic handler: kill actuators immediately, guard dual-core re-entrancy,
+/// persist the RTC-fast note before logging, drain UART briefly, and reset.
 #[panic_handler]
 fn on_panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    log::error!("PANIC: {info}");
+    run_emergency_shutdown();
+
+    if PANICKING.swap(true, Ordering::AcqRel) {
+        esp_hal::rom::ets_delay_us(SECOND_PANIC_RESET_DELAY_US);
+        esp_hal::system::software_reset();
+    }
+
     let mut detail = DetailWriter::new();
     if let Some(location) = info.location() {
         let _ = write!(
@@ -72,9 +110,11 @@ fn on_panic(info: &core::panic::PanicInfo<'_>) -> ! {
         );
     }
     let _ = write!(detail, "{}", info.message());
-    let start = esp_hal::time::Instant::now();
-    while start.elapsed().as_millis() < PANIC_RESET_DELAY_MS {}
-    note_and_reset(NoteKind::Panic, detail.as_str())
+    record_note(NoteKind::Panic, detail.as_str());
+
+    log::error!("PANIC: {info}");
+    esp_hal::rom::ets_delay_us(PANIC_RESET_DELAY_US);
+    esp_hal::system::software_reset()
 }
 
 fn read_note() -> [u32; NOTE_WORDS] {
