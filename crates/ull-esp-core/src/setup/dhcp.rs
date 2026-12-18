@@ -25,6 +25,7 @@ const OFFER: u8 = 2;
 const REQUEST: u8 = 3;
 const ACK: u8 = 5;
 const NAK: u8 = 6;
+const INFORM: u8 = 8;
 
 const OPT_SUBNET: u8 = 1;
 const OPT_ROUTER: u8 = 3;
@@ -92,8 +93,8 @@ impl DhcpServer {
         let options = &request[OPTIONS_START..];
         let kind = option(options, OPT_MESSAGE_TYPE).and_then(|value| value.first().copied())?;
 
-        let reply = match kind {
-            DISCOVER => (OFFER, self.lease(mac)),
+        let (reply_kind, yiaddr, include_lease_time) = match kind {
+            DISCOVER => (OFFER, self.lease(mac), true),
             REQUEST => {
                 if let Some(server) = option(options, OPT_SERVER_ID)
                     && server != self.ip.octets()
@@ -110,13 +111,23 @@ impl DhcpServer {
                         (!ciaddr.is_unspecified()).then_some(ciaddr)
                     });
                 match wanted {
-                    Some(wanted) if wanted != leased => (NAK, Ipv4Addr::UNSPECIFIED),
-                    _ => (ACK, leased),
+                    Some(wanted) if wanted != leased => (NAK, Ipv4Addr::UNSPECIFIED, false),
+                    _ => (ACK, leased, true),
                 }
+            }
+            INFORM => {
+                if let Some(server) = option(options, OPT_SERVER_ID)
+                    && server != self.ip.octets()
+                {
+                    return None;
+                }
+                // RFC 2131 §4.3.5: reply DHCPACK with yiaddr = 0.0.0.0, no
+                // lease expiration time option, and without recording a lease.
+                (ACK, Ipv4Addr::UNSPECIFIED, false)
             }
             _ => return None,
         };
-        Some(self.reply(request, reply.0, reply.1, out))
+        Some(self.reply(request, reply_kind, yiaddr, include_lease_time, out))
     }
 
     fn lease(&mut self, mac: [u8; 6]) -> Ipv4Addr {
@@ -138,6 +149,7 @@ impl DhcpServer {
         request: &[u8],
         kind: u8,
         yiaddr: Ipv4Addr,
+        include_lease_time: bool,
         out: &mut [u8; PACKET_MAX],
     ) -> usize {
         out.fill(0);
@@ -161,7 +173,9 @@ impl DhcpServer {
         writer.put(OPT_MESSAGE_TYPE, &[kind]);
         writer.put(OPT_SERVER_ID, &ip);
         if kind != NAK {
-            writer.put(OPT_LEASE_TIME, &LEASE_SECONDS.to_be_bytes());
+            if include_lease_time {
+                writer.put(OPT_LEASE_TIME, &LEASE_SECONDS.to_be_bytes());
+            }
             writer.put(OPT_SUBNET, &[255, 255, 255, 0]);
         }
         if kind != NAK && self.gateway == Gateway::Board {
@@ -336,5 +350,55 @@ mod tests {
             .is_none()
         );
         assert!(answer(&mut server, &[0u8; 10]).is_none());
+    }
+
+    #[test]
+    fn dhcpinform_acks_network_options_with_zero_yiaddr_without_modifying_leases() {
+        let mut inform_pkt = request(MAC, INFORM, &[(55, &[1, 3, 6, 114])]);
+        inform_pkt[12..16].copy_from_slice(&[192, 168, 4, 2]); // ciaddr
+
+        // 1) Gateway::Board includes subnet, router, DNS, and captive portal,
+        //    with yiaddr = 0.0.0.0, no lease time, and no lease allocation.
+        let mut board_gw = DhcpServer::new(SERVER);
+        let (kind, yiaddr, reply) = answer(&mut board_gw, &inform_pkt).unwrap();
+        assert_eq!((kind, yiaddr), (ACK, Ipv4Addr::UNSPECIFIED));
+        let opts = &reply[OPTIONS_START..];
+        assert_eq!(option(opts, OPT_SERVER_ID), Some(&SERVER.octets()[..]));
+        assert_eq!(option(opts, OPT_SUBNET), Some(&[255, 255, 255, 0][..]));
+        assert_eq!(option(opts, OPT_LEASE_TIME), None);
+        assert_eq!(option(opts, OPT_ROUTER), Some(&SERVER.octets()[..]));
+        assert_eq!(option(opts, OPT_DNS), Some(&SERVER.octets()[..]));
+        assert_eq!(
+            option(opts, OPT_CAPTIVE_PORTAL),
+            Some(&b"http://192.168.4.1/"[..])
+        );
+
+        // Lease table must still be completely empty: a DIFFERENT MAC sending
+        // DISCOVER still receives the very first slot `.2`!
+        let mut other_mac = MAC;
+        other_mac[5] = 0x99;
+        let (kind, first_leased, _) =
+            answer(&mut board_gw, &request(other_mac, DISCOVER, &[])).unwrap();
+        assert_eq!((kind, first_leased), (OFFER, Ipv4Addr::new(192, 168, 4, 2)));
+
+        // 2) Gateway::None omits router, DNS, and captive portal on DHCPINFORM too.
+        let mut no_gw = DhcpServer::with_gateway(SERVER, Gateway::None);
+        let (kind, yiaddr, reply) = answer(&mut no_gw, &inform_pkt).unwrap();
+        assert_eq!((kind, yiaddr), (ACK, Ipv4Addr::UNSPECIFIED));
+        let opts = &reply[OPTIONS_START..];
+        assert_eq!(option(opts, OPT_SUBNET), Some(&[255, 255, 255, 0][..]));
+        assert_eq!(option(opts, OPT_LEASE_TIME), None);
+        for code in [OPT_ROUTER, OPT_DNS, OPT_CAPTIVE_PORTAL] {
+            assert_eq!(option(opts, code), None);
+        }
+
+        // 3) DHCPINFORM explicitly targeting a different server ID is ignored.
+        assert!(
+            answer(
+                &mut no_gw,
+                &request(MAC, INFORM, &[(OPT_SERVER_ID, &[10, 0, 0, 1])])
+            )
+            .is_none()
+        );
     }
 }
