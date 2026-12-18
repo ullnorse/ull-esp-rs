@@ -36,7 +36,7 @@ rust-version = "1.100"
 embassy-embedded-hal = "0.6.0"
 embassy-executor = { version = "0.10.0", features = ["log"] }
 embassy-futures = "0.1.2"
-embassy-net = { version = "0.9.1", default-features = false, features = ["dhcpv4", "medium-ethernet", "proto-ipv4", "tcp", "udp", "log"] }
+embassy-net = { version = "0.9.1", default-features = false, features = ["dhcpv4", "medium-ethernet", "proto-ipv4", "raw", "tcp", "udp", "log"] }
 embassy-sync = "0.8.0"
 embassy-time = { version = "0.5.1", features = ["log"] }
 ed25519-dalek = { version = "2.2", default-features = false }

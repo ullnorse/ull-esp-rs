@@ -69,7 +69,7 @@ esp32s3 = [
 [dependencies]
 embassy-executor.workspace = true
 embassy-futures.workspace = true
-embassy-net.workspace = true
+embassy-net = { workspace = true, features = ["raw"] }
 embassy-sync.workspace = true
 embassy-time.workspace = true
 embedded-io-async.workspace = true

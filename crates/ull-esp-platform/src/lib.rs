@@ -15,6 +15,7 @@ pub mod http;
 pub mod i2c;
 #[cfg(any(feature = "esp32", feature = "esp32s3"))]
 pub mod mcpwm;
+pub mod net;
 pub mod ota;
 pub mod restart;
 pub mod runtime;
@@ -24,11 +25,14 @@ pub mod spi;
 pub mod uart;
 pub mod watchdog;
 pub mod wifi;
+pub mod ws;
 
-pub use ull_esp_core::hex;
+pub use ull_esp_core::{hex, stream};
 
 #[doc(hidden)]
 pub use esp_bootloader_esp_idf as __bootloader;
+#[doc(hidden)]
+pub use {embassy_futures as __embassy_futures, embassy_sync as __embassy_sync, log as __log};
 
 /// Defines the ESP app descriptor from the release identity that
 /// `examples/build_support.rs` (`export_firmware_identity`) exports:

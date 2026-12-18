@@ -221,6 +221,40 @@ pub struct Stats {
     pub isr_max: u32,
 }
 
+impl Stats {
+    /// Summarizes capture-side frame loss counters from this snapshot.
+    #[must_use]
+    pub const fn losses(&self) -> CaptureLosses {
+        CaptureLosses {
+            too_large: self.overflows,
+            cut_off: self.truncated,
+            overruns: self.overruns,
+            no_buffer: self.dropped,
+        }
+    }
+}
+
+/// Breakdown of frames lost inside the `I2S0` DMA capture pipeline since boot.
+#[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
+pub struct CaptureLosses {
+    /// Frames dropped because their JPEG payload exceeded a frame buffer.
+    pub too_large: u32,
+    /// Frames dropped because a new SOI arrived before their EOI marker.
+    pub cut_off: u32,
+    /// Times the DMA ring caught up with the interrupt handler.
+    pub overruns: u32,
+    /// Finished frames discarded because readers held every other slot.
+    pub no_buffer: u32,
+}
+
+impl CaptureLosses {
+    /// Whether all four loss counters are zero.
+    #[must_use]
+    pub const fn is_zero(&self) -> bool {
+        self.too_large == 0 && self.cut_off == 0 && self.overruns == 0 && self.no_buffer == 0
+    }
+}
+
 /// What only the interrupt handler touches.
 struct Isr {
     /// Descriptor the handler drains next.
@@ -352,6 +386,12 @@ pub struct Frame<'a> {
 impl core::ops::Deref for Frame<'_> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
+        self.data
+    }
+}
+
+impl AsRef<[u8]> for Frame<'_> {
+    fn as_ref(&self) -> &[u8] {
         self.data
     }
 }
@@ -777,6 +817,12 @@ impl Camera {
                 isr_max: isr.max_cycles,
             }
         })
+    }
+
+    /// Capture-side frame loss counters since [`Camera::new`].
+    #[must_use]
+    pub fn losses(&self) -> CaptureLosses {
+        self.stats().losses()
     }
 }
 
